@@ -1,0 +1,48 @@
+# すべて公開情報源。mode は feed または archive。
+# archive の path_prefix は、一覧から採用する作品ページのパスの先頭。
+
+[[source]]
+name = "The Public Domain Review"
+url = "https://publicdomainreview.org/collections/"
+mode = "archive"
+path_prefix = "/collection/"
+kind = "アーカイブ資料"
+limit = 12
+
+[[source]]
+name = "The Digital Antiquarian"
+url = "https://www.filfre.net/feed/"
+hosts = ["filfre.net"]
+mode = "feed"
+kind = "ゲーム史"
+limit = 8
+
+[[source]]
+name = "Simon Willison’s Weblog"
+url = "https://simonwillison.net/atom/everything/"
+mode = "feed"
+kind = "技術"
+limit = 8
+
+[[source]]
+name = "青空文庫"
+url = "https://www.aozora.gr.jp/index_pages/sakuhin_a1.html"
+mode = "archive"
+path_prefix = "/cards/"
+kind = "文学"
+limit = 8
+
+[[source]]
+name = "デイリーポータルZ"
+url = "https://dailyportalz.jp/backnumber"
+mode = "archive"
+path_prefix = "/kiji/"
+kind = "読み物"
+limit = 8
+
+[[source]]
+name = "ABAの日誌"
+url = "https://aba.hatenablog.com/feed"
+mode = "feed"
+kind = "個人ゲーム制作"
+limit = 8

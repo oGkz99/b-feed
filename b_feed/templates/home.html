@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>B-feed</title>
+  <link rel="stylesheet" href="/static/home.css">
+</head>
+<body>
+  <header class="top">
+    <div class="frame top-inner">
+      <h1>B-feed</h1>
+      <div class="status">
+        {% if sources.last_success %}
+        <span>最終収集 <time datetime="{{ sources.last_success }}">{{ sources.last_success[:16] | replace('T', ' ') }} UTC</time></span>
+        {% endif %}
+        {% if sources.failed %}
+        <span role="status">取得エラー {{ sources.failed }}件</span>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+  <main class="frame">
+    <div class="toolbar">
+      <h2>おすすめ <span>{{ items | length }}件</span></h2>
+      <form method="post" action="/refresh">
+        <input type="hidden" name="token" value="{{ csrf }}">
+        <input type="hidden" name="issue" value="{{ issue }}">
+        <button class="refresh" type="submit">更新</button>
+      </form>
+    </div>
+    {% if outcome == 'empty' and items %}
+    <p class="notice" role="status">次の候補を準備中です。</p>
+    {% endif %}
+    {% if not has_posts %}
+    <p class="notice">Discord のエクスポートを取り込むと、関心に基づく推薦が表示されます。</p>
+    {% elif not items %}
+    <p class="notice">表示できる候補を準備中です。収集状況をご確認ください。</p>
+    {% endif %}
+    <ul class="feed">
+      {% for item, host in items %}
+      <li class="item" id="item-{{ item.position }}">
+        <div class="text">
+          <div class="meta">
+            <span class="kind">{{ item.kind }}</span>
+            <span>{{ item.source }}</span>
+            {% if item.published %}
+            <time datetime="{{ item.published }}" title="{{ item.date_evidence }}">{{ item.published }}</time>
+            {% else %}
+            <span>公開日不明</span>
+            {% endif %}
+          </div>
+          <h3><a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.title }}</a></h3>
+          <a class="domain" href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ host }}<span class="sr-only">（公開ページ）</span></a>
+          <p class="summary">{{ item.summary }}</p>
+          <p class="reason"><span>推薦理由</span>{{ item.reason }}</p>
+        </div>
+        <form class="feedback" method="post" action="/feedback" aria-label="この項目の評価">
+          <input type="hidden" name="token" value="{{ csrf }}">
+          <input type="hidden" name="issue" value="{{ issue }}">
+          <input type="hidden" name="position" value="{{ item.position }}">
+          <input type="hidden" name="previous" value="{{ item.value or 0 }}">
+          <button type="submit" name="value" value="1" title="もっとこういうもの" aria-pressed="{{ 'true' if item.value == 1 else 'false' }}">Star</button>
+          <button type="submit" name="value" value="-1" title="興味なし" aria-pressed="{{ 'true' if item.value == -1 else 'false' }}">Down</button>
+        </form>
+      </li>
+      {% endfor %}
+    </ul>
+  </main>
+</body>
+</html>

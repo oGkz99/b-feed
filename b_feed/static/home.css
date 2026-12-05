@@ -1,0 +1,59 @@
+:root {
+  color-scheme: light dark;
+  --canvas: #f5f6f1;
+  --panel: #fdfdf8;
+  --ink: #1f2826;
+  --muted: #4f625c;
+  --line: #d3ddd5;
+  --accent: #255947;
+  --active: #d7ebdd;
+  --on-accent: #fff;
+  font: 15px/1.52 "Yu Gothic", "Hiragino Kaku Gothic ProN", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #111715;
+    --panel: #18211d;
+    --ink: #eff4ee;
+    --muted: #b3c7bc;
+    --line: #36453d;
+    --accent: #a9d8bd;
+    --active: #294738;
+    --on-accent: #14261c;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--canvas); color: var(--ink); }
+.frame { max-width: 1120px; margin: 0 auto; padding-inline: 28px; }
+.top { background: var(--panel); border-bottom: 1px solid var(--line); }
+.top-inner, .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.top-inner { min-height: 68px; }
+h1 { font-size: 25px; margin: 0; letter-spacing: -.045em; }
+.status { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px 16px; }
+.status, .meta, .domain, .reason { color: var(--muted); font-size: .83rem; }
+.toolbar { padding: 22px 0 14px; border-bottom: 2px solid var(--accent); }
+h2 { font-size: 21px; margin: 0; }
+h2 span { margin-inline-start: 9px; font-size: .8rem; color: var(--muted); font-weight: 500; }
+.feed { list-style: none; margin: 0 0 30px; padding: 0; }
+.item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; padding: 13px 3px; border-bottom: 1px solid var(--line); scroll-margin: 12px; }
+.meta { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.kind { color: var(--accent); font-weight: 650; }
+h3 { font-size: 1.06rem; margin: 2px 0 0; overflow-wrap: anywhere; }
+h3 a { color: var(--ink); text-decoration: none; }
+h3 a:hover { text-decoration: underline; }
+.domain { overflow-wrap: anywhere; }
+.summary { font-size: .92rem; margin: 4px 0; overflow-wrap: anywhere; }
+.reason { margin: 4px 0 0; overflow-wrap: anywhere; }
+.reason span { color: var(--accent); font-weight: 650; margin-inline-end: 9px; }
+.feedback { display: flex; gap: 5px; align-items: flex-start; margin-top: 2px; }
+button { border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--ink); cursor: pointer; font: inherit; font-size: .84rem; font-weight: 600; padding: 5px 11px; }
+button:hover, button[aria-pressed="true"] { border-color: var(--accent); background: var(--active); }
+.refresh { background: var(--accent); border-color: var(--accent); color: var(--on-accent); padding-inline: 19px; }
+.refresh:hover { background: var(--active); color: var(--ink); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.notice { background: var(--panel); border-left: 3px solid var(--accent); padding: 10px 14px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
+@media (max-width: 600px) {
+  .frame { padding-inline: 16px; }
+  .item { grid-template-columns: 1fr; gap: 8px; }
+}
