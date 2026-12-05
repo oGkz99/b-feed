@@ -64,6 +64,22 @@ def test_collection_does_not_request_external_links(tmp_path):
         assert responses.requests == [(ARCHIVE, {})]
 
 
+def test_collection_advances_to_archive_index_pages(tmp_path):
+    next_index = f"{ARCHIVE}/2"
+    responses = Pages({
+        ARCHIVE: (f'<a href="{next_index}">次へ</a><a href="{FIRST}">1</a>', 200),
+        next_index: (f'<a href="{ARCHIVE}">前へ</a><a href="{SECOND}">2</a>', 200),
+        FIRST: (works_page("Found footage", ""), 200),
+        SECOND: (works_page("Silent animation", ""), 200),
+    })
+    source = Source("Archive", ARCHIVE, frozenset({"example.test"}), "archive", "Animation", "/items/", 1, "/archive")
+    with connect(tmp_path) as conn:
+        assert collect_source(conn, source, responses) == (True, 1)
+        assert collect_source(conn, source, responses) == (True, 1)
+        assert [url for url, _ in responses.requests] == [ARCHIVE, FIRST, next_index, SECOND]
+        assert collect_source(conn, source, responses) == (True, 0)
+
+
 def test_collect_cli_reports_source_and_handles_interrupt(tmp_path, monkeypatch, capsys):
     config = tmp_path / "sources.toml"
     config.write_text(f'[[source]]\nname = "テスト用資料庫"\nurl = "{ARCHIVE}"\n', encoding="utf-8")

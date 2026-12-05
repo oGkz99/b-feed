@@ -32,6 +32,7 @@ class Source:
     kind: str
     path_prefix: str
     limit: int
+    archive_index_prefix: str = ""
 
 
 @dataclass(frozen=True)
@@ -42,21 +43,34 @@ class Page:
     headers: httpx.Headers
 
 
-def load_sources(path):
+def source_config(path):
     with path.open("rb") as stream:
-        configs = tomllib.load(stream).get("source", [])
+        return tomllib.load(stream)
+
+
+def excluded_hosts(path):
+    return frozenset(host.lower().removeprefix("www.") for host in source_config(path).get("excluded_hosts", []))
+
+
+def load_sources(path):
+    configs = source_config(path).get("source", [])
     sources = []
     for config in configs:
         url = normalized_url(config["url"])
         mode = config.get("mode", "feed")
         limit = config.get("limit", 12)
         prefix = config.get("path_prefix", "")
+        archive_index_prefix = config.get("archive_index_prefix", "")
         if not url or mode not in {"feed", "archive"} or not 1 <= limit <= 50:
             raise ValueError("情報源の URL・mode・limit を確認してください")
         if mode == "archive" and not prefix.startswith("/"):
             raise ValueError("アーカイブには path_prefix が必要です")
+        if archive_index_prefix and (mode != "archive" or not archive_index_prefix.startswith("/")):
+            raise ValueError("archive_index_prefix はアーカイブのパスを指定してください")
         hosts = frozenset({urlsplit(url).hostname, *config.get("hosts", [])})
-        sources.append(Source(config["name"], url, hosts, mode, config.get("kind", "資料"), prefix, limit))
+        sources.append(Source(
+            config["name"], url, hosts, mode, config.get("kind", "資料"), prefix, limit, archive_index_prefix,
+        ))
     return sources
 
 
@@ -242,6 +256,42 @@ def discover(page, source):
     return list(found.items())
 
 
+def next_archive_index(conn, source):
+    with conn:
+        conn.execute("INSERT OR IGNORE INTO archive_indexes (source_url, page_url) VALUES (?, ?)", (source.url, source.url))
+    return conn.execute(
+        """
+        SELECT page_url FROM archive_indexes WHERE source_url=?
+        ORDER BY pending DESC, checked IS NOT NULL, checked, rowid LIMIT 1
+        """, (source.url,),
+    ).fetchone()["page_url"]
+
+
+def remember_archive_indexes(conn, source, index):
+    tree = html.fromstring(index.body)
+    discovered = {}
+    for href in tree.xpath("//a[@href]/@href"):
+        url = normalized_url(urljoin(index.url, href))
+        if url and urlsplit(url).hostname in source.hosts:
+            parts = urlsplit(url)
+            path = parts.path + ("?" + parts.query if parts.query else "")
+            if path.startswith(source.archive_index_prefix) and not parts.path.startswith(source.path_prefix):
+                discovered.setdefault(url, None)
+    with conn:
+        conn.executemany(
+            "INSERT OR IGNORE INTO archive_indexes (source_url, page_url) VALUES (?, ?)",
+            ((source.url, url) for url in discovered),
+        )
+
+
+def finish_archive_index(conn, source, index_url, pending):
+    with conn:
+        conn.execute(
+            "UPDATE archive_indexes SET pending=?, checked=? WHERE source_url=? AND page_url=?",
+            (int(pending), datetime.now(timezone.utc).isoformat(), source.url, index_url),
+        )
+
+
 def collect_source(conn, source, fetcher, started=None):
     state = conn.execute("SELECT * FROM source_runs WHERE url=?", (source.url,)).fetchone()
     current = started or datetime.now(timezone.utc).isoformat()
@@ -250,8 +300,9 @@ def collect_source(conn, source, fetcher, started=None):
         for column, header in (("etag", "If-None-Match"), ("modified", "If-Modified-Since")):
             if state[column]:
                 validators[header] = state[column]
+    index_url = next_archive_index(conn, source) if source.archive_index_prefix else source.url
     try:
-        index = fetcher.get(source.url, source.hosts, validators)
+        index = fetcher.get(index_url, source.hosts, validators)
         cursor = state["cursor"] if state else 0
         if index.status == 304:
             if state is None:
@@ -259,6 +310,8 @@ def collect_source(conn, source, fetcher, started=None):
             return save_run(conn, source, current, None, state["etag"], state["modified"], cursor), 0
         if index.status != 200:
             raise ValueError(f"取得元が HTTP {index.status} を返しました")
+        if source.archive_index_prefix:
+            remember_archive_indexes(conn, source, index)
         entries = discover(index, source)
         if entries:
             offset = cursor % len(entries)
@@ -304,9 +357,13 @@ def collect_source(conn, source, fetcher, started=None):
         etag = index.headers.get("etag") if not has_more and not errors else None
         modified = index.headers.get("last-modified") if not has_more and not errors else None
         cursor += inspected
+        if source.archive_index_prefix:
+            finish_archive_index(conn, source, index_url, pending=has_more and not errors)
         error = "作品ページの取得に失敗" if errors else None
         return save_run(conn, source, current, error, etag, modified, cursor), count
     except (httpx.HTTPError, OSError, ValueError, etree.LxmlError, KeyError):
+        if source.archive_index_prefix:
+            finish_archive_index(conn, source, index_url, pending=False)
         previous_cursor = state["cursor"] if state else 0
         return save_run(conn, source, current, "取得または解析に失敗", None, None, previous_cursor), 0
 

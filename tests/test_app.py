@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 from lxml import html
 
+from b_feed import web
 from b_feed.db import connect
 from b_feed.discord import import_file
 from b_feed.ranking import active_issue, advance_issue, select_candidates
@@ -53,7 +54,7 @@ def test_home_persistence_refresh_and_feedback(tmp_path):
         assert not (set(first) | set(second)) & set(third)
         empty = client.post("/refresh", data=third_issue)
         assert content(empty)[2] == third
-        assert "次の候補を準備中です" in empty.text
+        assert "未紹介の候補がありません" in empty.text
 
 
 def test_discord_reimport_and_dedup(tmp_path):
@@ -88,3 +89,63 @@ def test_feedback_has_effect_on_ranking(tmp_path):
         reordered = select_candidates(conn)
         assert reordered[0][0] != expected_first
         assert active_issue(conn) == first
+
+
+def test_refresh_refills_and_recovers_after_candidates_run_out(tmp_path, monkeypatch):
+    root = seed(tmp_path)
+    config = tmp_path / "sources.toml"
+    config.write_text('excluded_hosts = ["simonwillison.net"]\n')
+    replenished = []
+
+    with connect(root) as conn:
+        conn.execute("DELETE FROM candidates WHERE url NOT GLOB '*-[0123]'")
+        old = [tuple(row) for row in conn.execute("SELECT * FROM candidates")]
+        with conn:
+            conn.executemany(
+                "INSERT INTO candidates VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                ((f"https://simonwillison.net/{index}", *row[1:]) for index, row in enumerate(old)),
+            )
+
+    def refill(root, _sources, **kwargs):
+        assert kwargs["embeddings"] is False
+        replenished.append(True)
+        with connect(root) as conn:
+            conn.executemany(
+                "INSERT INTO candidates VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                ((f"{row[0]}-new", *row[1:]) for row in old),
+            )
+        return 0
+
+    monkeypatch.setattr(web, "run_collection", refill)
+    with TestClient(create_app(root, config), base_url="http://localhost") as client:
+        _, fields, first = content(client.get("/"))
+        assert len(first) == 12
+        assert all("simonwillison.net" not in url for url in first)
+        waiting = client.post("/refresh", data=fields)
+        assert "次の候補を追加収集中です" in waiting.text
+        assert content(waiting)[2] == first
+        assert client.get("/collection-status").json() == {"running": False}
+        second = content(client.post("/refresh", data={**fields, "retry": True}))[2]
+        assert len(second) == 12
+        assert not set(first) & set(second)
+        assert len(replenished) == 1
+
+
+def test_saved_issue_excludes_removed_site_and_avoids_a_single_site_issue(tmp_path):
+    root = seed(tmp_path)
+    config = tmp_path / "sources.toml"
+    config.write_text('excluded_hosts = ["simonwillison.net"]\n')
+    with connect(root) as conn:
+        conn.execute("DELETE FROM candidates WHERE url NOT LIKE 'https://topic-0.%'")
+        conn.execute("""
+            INSERT INTO candidates
+            SELECT 'https://simonwillison.net/old', title, summary, '別名', kind,
+                published, date_evidence, checked, valid FROM candidates LIMIT 1
+        """)
+        legacy = conn.execute("INSERT INTO issues DEFAULT VALUES").lastrowid
+        conn.execute("INSERT INTO issue_items VALUES (?, 1, ?, '旧版の表示')", (legacy, "https://simonwillison.net/old"))
+        assert len(select_candidates(conn, excluded_hosts={"simonwillison.net"})) == 4
+        conn.commit()
+        assert advance_issue(conn, legacy, {"simonwillison.net"}) == (legacy, False)
+    with TestClient(create_app(root, config), base_url="http://localhost") as client:
+        assert content(client.get("/"))[2] == []

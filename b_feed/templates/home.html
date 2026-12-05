@@ -6,6 +6,9 @@
   <meta name="color-scheme" content="light dark">
   <title>B-feed</title>
   <link rel="stylesheet" href="/static/home.css">
+  {% if waiting %}
+  <script src="/static/refill.js" defer></script>
+  {% endif %}
 </head>
 <body>
   <header class="top">
@@ -30,12 +33,14 @@
         <button class="refresh" type="submit">更新</button>
       </form>
     </div>
-    {% if outcome == 'empty' and items %}
-    <p class="notice" role="status">次の候補を準備中です。</p>
+    {% if waiting %}
+    <p class="notice" id="refill-status" role="status">次の候補を追加収集中です。完了すると更新します。</p>
+    {% elif outcome == 'empty' and has_posts %}
+    <p class="notice" role="status">複数のサイトから表示できる未紹介の候補がありません。時間をおいて更新すると再び収集します。</p>
     {% endif %}
     {% if not has_posts %}
     <p class="notice">Discord のエクスポートを取り込むと、関心に基づく推薦が表示されます。</p>
-    {% elif not items %}
+    {% elif not items and not waiting and outcome != 'empty' %}
     <p class="notice">表示できる候補を準備中です。収集状況をご確認ください。</p>
     {% endif %}
     <ul class="feed">

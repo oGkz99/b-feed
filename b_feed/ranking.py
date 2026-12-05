@@ -5,10 +5,12 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 from b_feed.urls import comparison_key
 
 PAGE_SIZE = 12
+PER_SITE = 4
 MODEL = "bge-m3"
 WORDS = re.compile(r"[a-z][a-z0-9-]{2,}|[一-鿿ぁ-ゖァ-ヺー]+")
 JAPANESE = re.compile(r"[一-鿿ぁ-ゖァ-ヺー]")
@@ -109,7 +111,16 @@ def candidates_to_rank(conn):
     """)
 
 
-def select_candidates(conn, limit=PAGE_SIZE):
+def site_name(url):
+    return (urlsplit(url).hostname or "").removeprefix("www.")
+
+
+def is_excluded(url, excluded_hosts):
+    site = site_name(url)
+    return any(site == host or site.endswith("." + host) for host in excluded_hosts)
+
+
+def select_candidates(conn, limit=PAGE_SIZE, excluded_hosts=()):
     vectors = read_vectors(conn)
     groups = []
     for (channel, recent), posts in profile_samples(conn, datetime.now(timezone.utc)).items():
@@ -130,11 +141,12 @@ def select_candidates(conn, limit=PAGE_SIZE):
     feedback = [
         (row["value"], terms(candidate_text(row)), vectors.get(digest(candidate_text(row))))
         for row in conn.execute("SELECT candidates.*, feedback.value FROM feedback JOIN candidates USING (url)")
+        if not is_excluded(row["url"], excluded_hosts)
     ]
     scored = []
     for row in candidates_to_rank(conn):
         key = comparison_key(row["url"])
-        if key in known:
+        if key in known or is_excluded(row["url"], excluded_hosts):
             continue
         row_text = candidate_text(row)
         title_terms = terms(row["title"])
@@ -165,18 +177,19 @@ def select_candidates(conn, limit=PAGE_SIZE):
         overlap_reason = f"「{phrase}」が共通しています。" if phrase else "作品の内容が近い候補です。"
         reason = f"「{matched_channel}」の投稿から見える{period}の関心と、{overlap_reason}"
         scored.append((row, key, best + 0.5 * math.tanh(adjustment), reason))
-    chosen, source_counts, kind_counts = [], Counter(), Counter()
+    chosen, site_counts, kind_counts = [], Counter(), Counter()
     while scored and len(chosen) < limit:
         def priority(item):
             row, _, score, _ = item
-            return score / (1 + 0.30 * source_counts[row["source"]] + 0.13 * kind_counts[row["kind"]])
+            return score / (1 + 0.30 * site_counts[site_name(row["url"])] + 0.13 * kind_counts[row["kind"]])
 
         pick = max(range(len(scored)), key=lambda index: priority(scored[index]))
         row, key, _, reason = scored.pop(pick)
-        if key in known:
+        site = site_name(row["url"])
+        if key in known or site_counts[site] >= PER_SITE:
             continue
         known.add(key)
-        source_counts[row["source"]] += 1
+        site_counts[site] += 1
         kind_counts[row["kind"]] += 1
         chosen.append((row["url"], reason))
     return chosen
@@ -186,13 +199,14 @@ def active_issue(conn):
     return conn.execute("SELECT max(id) FROM issues").fetchone()[0]
 
 
-def advance_issue(conn, expected):
+def advance_issue(conn, expected, excluded_hosts=(), *, require_full=False):
     conn.execute("BEGIN IMMEDIATE")
     current = active_issue(conn)
     if current != expected:
         return current, False
-    selected = select_candidates(conn)
-    if not selected:
+    selected = select_candidates(conn, excluded_hosts=excluded_hosts)
+    sites = {site_name(url) for url, _ in selected}
+    if len(sites) < 2 or (require_full and len(selected) < PAGE_SIZE):
         return current, False
     issue_id = conn.execute("INSERT INTO issues DEFAULT VALUES").lastrowid
     conn.executemany(

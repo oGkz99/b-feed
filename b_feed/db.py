@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS source_items (
     source_url TEXT NOT NULL, item_url TEXT NOT NULL, cand_url TEXT REFERENCES candidates(url),
     PRIMARY KEY (source_url, item_url)
 );
+CREATE TABLE IF NOT EXISTS archive_indexes (
+    source_url TEXT NOT NULL, page_url TEXT NOT NULL, pending INTEGER NOT NULL DEFAULT 1,
+    checked TEXT, PRIMARY KEY (source_url, page_url)
+);
 CREATE TABLE IF NOT EXISTS embeddings (
     model TEXT NOT NULL, digest TEXT NOT NULL, vector TEXT NOT NULL,
     PRIMARY KEY (model, digest)

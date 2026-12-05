@@ -60,7 +60,7 @@ def main():
                 "INSERT INTO candidates VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)",
                 (
                     (
-                        f"https://example.test/items/{index}", title, text, f"資料庫 {index % 5}",
+                        f"https://archive-{index % 5}.example.test/items/{index}", title, text, f"資料庫 {index % 5}",
                         kind, "1999-01-01", "合成データ", "2026-01-01",
                     )
                     for index, (title, text, kind, _, _) in enumerate(CASES)

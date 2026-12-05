@@ -41,7 +41,7 @@ def seed(root):
         for topic, (title, kind, text) in enumerate(names):
             for index in range(11):
                 candidates.append((
-                    f"https://example.test/{topic}-{index}", f"{title} {index + 1:02d}", text,
+                    f"https://topic-{topic}.example.test/{topic}-{index}", f"{title} {index + 1:02d}", text,
                     f"合成資料庫 {index % 4 + 1}", kind, "1998-04-15" if index % 2 else None,
                     "ダミーの公開情報" if index % 2 else None, now.isoformat(), 1,
                 ))

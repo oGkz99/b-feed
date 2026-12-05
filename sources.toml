@@ -1,11 +1,14 @@
 # すべて公開情報源。mode は feed または archive。
 # archive の path_prefix は、一覧から採用する作品ページのパスの先頭。
+# archive_index_prefix は、次の一覧ページとしてたどるパスの先頭。
+excluded_hosts = ["simonwillison.net"]
 
 [[source]]
 name = "The Public Domain Review"
 url = "https://publicdomainreview.org/collections/"
 mode = "archive"
 path_prefix = "/collection/"
+archive_index_prefix = "/collections/"
 kind = "アーカイブ資料"
 limit = 12
 
@@ -18,17 +21,11 @@ kind = "ゲーム史"
 limit = 8
 
 [[source]]
-name = "Simon Willison’s Weblog"
-url = "https://simonwillison.net/atom/everything/"
-mode = "feed"
-kind = "技術"
-limit = 8
-
-[[source]]
 name = "青空文庫"
 url = "https://www.aozora.gr.jp/index_pages/sakuhin_a1.html"
 mode = "archive"
 path_prefix = "/cards/"
+archive_index_prefix = "/index_pages/sakuhin_"
 kind = "文学"
 limit = 8
 
@@ -42,7 +39,42 @@ limit = 8
 
 [[source]]
 name = "ABAの日誌"
-url = "https://aba.hatenablog.com/feed"
-mode = "feed"
+url = "https://aba.hatenablog.com/archive"
+mode = "archive"
+path_prefix = "/entry/"
+archive_index_prefix = "/archive"
 kind = "個人ゲーム制作"
-limit = 8
+limit = 6
+
+[[source]]
+name = "Timeline of Historical Film Colors"
+url = "https://filmcolors.org/timeline/"
+mode = "archive"
+path_prefix = "/timeline-entry/"
+archive_index_prefix = "/cat/"
+kind = "映画色彩史"
+limit = 6
+
+[[source]]
+name = "メディア芸術カレントコンテンツ"
+url = "https://macc.bunka.go.jp/feed/"
+mode = "feed"
+kind = "メディア芸術"
+limit = 6
+
+[[source]]
+name = "Indie Archive Project"
+url = "https://indiearchive.org/catalog.html"
+mode = "archive"
+path_prefix = "/"
+kind = "インディーゲーム史"
+limit = 6
+
+[[source]]
+name = "ふりーむ！"
+url = "https://www.freem.ne.jp/win/hot/new/index.html"
+mode = "archive"
+path_prefix = "/win/game/"
+archive_index_prefix = "/win/hot/new/"
+kind = "フリーゲーム"
+limit = 6
