@@ -4,5 +4,6 @@ jinja2==3.1.6
 python-multipart==0.0.34
 feedparser==6.0.14
 trafilatura==2.4.0
+urllib3[socks]==2.8.0
 httpx==0.29.0
 lxml==6.2.1

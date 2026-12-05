@@ -102,7 +102,11 @@ def main():
     if args.command == "import-discord":
         return import_discord(args.data_dir, args.from_dir)
     if args.command == "collect":
-        return run_collection(args.data_dir, args.sources, args.embeddings, args.min_interval)
+        try:
+            return run_collection(args.data_dir, args.sources, args.embeddings, args.min_interval)
+        except KeyboardInterrupt:
+            print("収集を中断しました。保存済みの候補は次回も利用できます。", file=sys.stderr)
+            return 130
     if args.command == "schedule":
         from b_feed.schedule import schedule
 

@@ -1,5 +1,9 @@
+import sys
+
 import httpx
 
+from b_feed import collect as collector
+from b_feed.__main__ import main
 from b_feed.collect import Page, Source, collect_source
 from b_feed.db import connect
 
@@ -58,3 +62,21 @@ def test_collection_does_not_request_external_links(tmp_path):
     with connect(tmp_path) as conn:
         assert collect_source(conn, source, responses) == (True, 0)
         assert responses.requests == [(ARCHIVE, {})]
+
+
+def test_collect_cli_reports_source_and_handles_interrupt(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "sources.toml"
+    config.write_text(f'[[source]]\nname = "テスト用資料庫"\nurl = "{ARCHIVE}"\n', encoding="utf-8")
+
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(collector, "collect_source", interrupt)
+    monkeypatch.setattr(sys, "argv", [
+        "b_feed", "--data-dir", str(tmp_path), "collect", "--sources", str(config),
+    ])
+
+    assert main() == 130
+    captured = capsys.readouterr()
+    assert "[1/1] テスト用資料庫 を収集中" in captured.out
+    assert "収集を中断しました" in captured.err

@@ -22,6 +22,8 @@ DiscordChatExporter の JSON を `data/import/discord/` に置き、次を実行
 
 Windows のブラウザで [http://localhost:8765](http://localhost:8765) を開きます。初回の収集や情報源の内容によっては候補が12件に満たないことがあります。公開ページから抽出した概要は原文で表示します。公開日には公開ページまたは公式フィードで確認した日付を使います。
 
+`collect` は取得中の情報源を順に表示します。途中で `Ctrl+C` を押した場合も、それまでに保存した候補は次回利用できます。
+
 保存先は `data/b-feed.sqlite3` です。`data/` は Git の対象外です。取り込みと関心の分析はローカルで行い、公開情報の取得には `sources.toml` と収集先の公開ページが示す URL を使います。情報源を追加する場合は [sources.toml](sources.toml) を編集します。
 
 ## バックグラウンド収集

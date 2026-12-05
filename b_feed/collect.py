@@ -334,4 +334,8 @@ def collect(conn, sources):
     ) as client:
         fetcher = Fetcher(client)
         started = datetime.now(timezone.utc).isoformat()
-        return [collect_source(conn, source, fetcher, started) for source in sources]
+        outcomes = []
+        for position, source in enumerate(sources, 1):
+            print(f"[{position}/{len(sources)}] {source.name} を収集中", flush=True)
+            outcomes.append(collect_source(conn, source, fetcher, started))
+        return outcomes
