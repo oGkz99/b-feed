@@ -1,0 +1,67 @@
+name: 公開デモの検証とPagesデプロイ
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: playground/.nvmrc
+          cache: npm
+          cache-dependency-path: playground/package-lock.json
+      - name: 依存関係の復元
+        working-directory: playground
+        run: npm ci
+      - name: Playwright Chromiumの準備
+        working-directory: playground
+        run: npx playwright install --with-deps chromium
+      - name: 型チェック
+        working-directory: playground
+        run: npm run typecheck
+      - name: ブラウザ検証
+        working-directory: playground
+        run: npm test
+      - name: Pagesデモ動作検証
+        working-directory: playground
+        run: npm run test:demo
+      - name: 公開デモをビルド
+        working-directory: playground
+        run: npm run build:demo
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: playground/dist
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Pagesへ公開
+        id: deployment
+        uses: actions/deploy-pages@v5

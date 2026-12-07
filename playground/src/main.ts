@@ -1,0 +1,646 @@
+import * as THREE from 'three';
+import { Pane } from 'tweakpane';
+import { addFeed, api, getRandom, jsonPost, listEntries, listFeeds, setFeedDisabled, type Channel, type EntryPage, type FeedItem, type FeedSubscription, type MediaKind } from './api';
+import './style.css';
+
+type Settings = {
+  count: number; orbitCount: number; radius: number; spread: number; speed: number;
+  float: number; tilt: number; cardSize: number; seed: number; orbitColor: string;
+  mouseTilt: number; shaderStrength: number; cameraDistance: number; background: string;
+};
+type Orbiter = FeedItem & { color: string; phase: number; orbit: number; height: number; drift: number; spin: number };
+export type Harness = { settings: Settings; getItems: () => Orbiter[]; setCount: (count: number) => Promise<void>; openMedia: (index: number) => void; getDrawCalls: () => number; getFrameCount: () => number; getRendererMemory: () => { geometries: number; textures: number }; getOrbitState: () => { x: number; y: number; cameraX: number; cameraY: number; cameraZ: number }; getItemScreenPoint: (index: number) => { x: number; y: number } | null };
+
+declare global { interface Window { __BFEED__?: Harness } }
+
+const defaults: Settings = { count: 100, orbitCount: 5, radius: 5.4, spread: 1.9, speed: .22, float: .36, tilt: .22, cardSize: .78, seed: 7319, orbitColor: '#a0b4ff', mouseTilt: .18, shaderStrength: .45, cameraDistance: 24.2, background: '#080d20' };
+const demoMode = import.meta.env.MODE === 'demo';
+const settings = { ...defaults };
+const colors = ['#f7a75b', '#a5d6cb', '#db89ae', '#8aa6ff', '#dfd170', '#c2a5ec', '#ef785f', '#75b9e1', '#c8d277', '#edc9a8'];
+const atlasGrid = 24;
+const atlasCell = 32;
+const atlasLimit = atlasGrid * atlasGrid;
+const host = document.querySelector<HTMLDivElement>('#scene')!;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(42, 1, .1, 100);
+camera.position.set(0, 10, 22); camera.lookAt(0, 0, 0);
+const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'low-power' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, .85)); renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.domElement.setAttribute('aria-label', 'Animated orbital thumbnails');
+host.append(renderer.domElement);
+
+const orbitGroup = new THREE.Group(); scene.add(orbitGroup);
+const clock = new THREE.Clock(); const object = new THREE.Object3D();
+const atlasCanvas = document.createElement('canvas'); atlasCanvas.width = atlasGrid * atlasCell; atlasCanvas.height = atlasGrid * atlasCell;
+const atlasContext = atlasCanvas.getContext('2d')!;
+const atlas = new THREE.CanvasTexture(atlasCanvas); atlas.colorSpace = THREE.SRGBColorSpace; atlas.generateMipmaps = false; atlas.minFilter = THREE.LinearFilter;
+let mesh!: THREE.InstancedMesh; let items: Orbiter[] = []; let rings: THREE.LineLoop[] = []; let channels: Channel[] = [];
+const thumbnailImages = new Map<string, Promise<HTMLImageElement | null>>();
+let hovered = -1; let focusIndex = -1; let mouseX = 0; let targetX = 0; let fpsCount = 0; let fpsTime = performance.now();
+let offset = 0; let hasMore = false; let totalItems = 0; let loading = false; let dragAngle = 0; let dragVelocity = 0; let pointerX = 0; let pointerTime = 0; let dragMoved = false; let dragging = false;
+let rafId = 0; let pendingHover: PointerEvent | null = null; let framesRendered = 0;
+let activeCategory: number | null = null; let currentSearch = ''; let tileRequestId = 0; let lastLoadMore = -Infinity;
+
+function randomGenerator(seed: number) {
+  let state = seed >>> 0;
+  return () => { state = (state + 0x6d2b79f5) | 0; let value = Math.imul(state ^ (state >>> 15), 1 | state); value ^= value + Math.imul(value ^ (value >>> 7), 61 | value); return ((value ^ (value >>> 14)) >>> 0) / 4294967296; };
+}
+
+function makePlaceholder(index: number, title = '') {
+  const x = index % atlasGrid * atlasCell; const y = Math.floor(index / atlasGrid) * atlasCell;
+  const color = colors[index % colors.length]; const random = randomGenerator(settings.seed + index * 73);
+  const gradient = atlasContext.createLinearGradient(x, y, x + atlasCell, y + atlasCell);
+  gradient.addColorStop(0, color); gradient.addColorStop(1, '#10172d');
+  atlasContext.fillStyle = gradient; atlasContext.fillRect(x, y, atlasCell, atlasCell);
+  atlasContext.globalAlpha = .55;
+  for (let j = 0; j < 5; j++) {
+    atlasContext.fillStyle = colors[Math.floor(random() * colors.length)];
+    atlasContext.beginPath(); atlasContext.moveTo(x + random() * atlasCell, y + random() * atlasCell);
+    atlasContext.lineTo(x + random() * atlasCell, y + random() * atlasCell); atlasContext.lineTo(x + random() * atlasCell, y + random() * atlasCell);
+    atlasContext.closePath(); atlasContext.fill();
+  }
+  atlasContext.globalAlpha = 1;
+  if (title) { atlasContext.fillStyle = '#11182bcc'; atlasContext.fillRect(x + 2, y + 21, atlasCell - 4, 9); atlasContext.fillStyle = '#fff'; atlasContext.font = 'bold 5px monospace'; atlasContext.fillText(title.slice(0, 10), x + 3, y + 28); }
+}
+
+function resetAtlas(list: Orbiter[], startIndex = 0) {
+  for (let offset = 0; offset < Math.min(list.length, atlasLimit - startIndex); offset++) makePlaceholder(startIndex + offset, list[offset].title);
+  atlas.needsUpdate = true;
+}
+
+function setTileImage(image: HTMLImageElement, index: number) {
+  const x = index % atlasGrid * atlasCell; const y = Math.floor(index / atlasGrid) * atlasCell;
+  const ratio = Math.max(atlasCell / image.naturalWidth, atlasCell / image.naturalHeight);
+  const width = image.naturalWidth * ratio; const height = image.naturalHeight * ratio;
+  atlasContext.save(); atlasContext.beginPath(); atlasContext.rect(x, y, atlasCell, atlasCell); atlasContext.clip();
+  atlasContext.drawImage(image, x + (atlasCell - width) / 2, y + (atlasCell - height) / 2, width, height);
+  atlasContext.restore(); atlasContext.strokeStyle = '#ffffff55'; atlasContext.lineWidth = 1; atlasContext.strokeRect(x + .5, y + .5, atlasCell - 1, atlasCell - 1);
+}
+
+async function loadTileImages(startIndex = 0) {
+  const requestId = ++tileRequestId;
+  const visible = items.slice(startIndex, Math.min(settings.count, atlasLimit));
+  let cursor = 0; let completed = 0;
+  const updateEvery = Math.max(24, Math.ceil(visible.length / 16));
+  await Promise.all(Array.from({ length: Math.min(6, visible.length) }, async () => {
+    while (cursor < visible.length) {
+      const visibleIndex = cursor++; const index = startIndex + visibleIndex; const item = visible[visibleIndex];
+      if (!item.thumbnail) continue;
+      const image = await loadThumbnail(item.thumbnail!);
+      if (image && requestId === tileRequestId && items[index]?.id === item.id) setTileImage(image, index);
+      if (requestId === tileRequestId && ++completed % updateEvery === 0) atlas.needsUpdate = true;
+    }
+  }));
+  if (requestId === tileRequestId) atlas.needsUpdate = true;
+}
+
+function loadThumbnail(url: string): Promise<HTMLImageElement | null> {
+  const cached = thumbnailImages.get(url); if (cached) return cached;
+  const imagePromise = new Promise<HTMLImageElement | null>((resolve) => {
+    const image = new Image(); image.decoding = 'async'; image.loading = 'lazy';
+    image.onload = () => resolve(image); image.onerror = () => resolve(null); image.src = url;
+  });
+  thumbnailImages.set(url, imagePromise);
+  if (thumbnailImages.size > 1024) thumbnailImages.delete(thumbnailImages.keys().next().value!);
+  return imagePromise;
+}
+
+function disposeMaterial(material: THREE.Material | THREE.Material[]) {
+  if (Array.isArray(material)) material.forEach((entry) => entry.dispose()); else material.dispose();
+}
+
+function createMesh() {
+  if (mesh) { orbitGroup.remove(mesh); mesh.geometry.dispose(); disposeMaterial(mesh.material); }
+  const visible = items.slice(0, settings.count); const geometry = new THREE.PlaneGeometry(1, 1);
+  const offsets = new Float32Array(visible.length * 2); const kinds = new Float32Array(visible.length);
+  const phases = new Float32Array(visible.length); const orbits = new Float32Array(visible.length);
+  const heights = new Float32Array(visible.length); const drifts = new Float32Array(visible.length);
+  const spins = new Float32Array(visible.length); const hoverFlags = new Float32Array(visible.length);
+  visible.forEach((item, index) => {
+    offsets[index * 2] = index % atlasGrid / atlasGrid;
+    // CanvasTexture flips the canvas vertically on upload, so map row 0 to the
+    // atlas's top row instead of sampling the initially empty bottom row.
+    offsets[index * 2 + 1] = (atlasGrid - Math.floor(index / atlasGrid) - 1) / atlasGrid;
+    kinds[index] = kindCode(item.kind);
+    phases[index] = item.phase; orbits[index] = item.orbit; heights[index] = item.height;
+    drifts[index] = item.drift; spins[index] = item.spin; hoverFlags[index] = index === hovered ? 1 : 0;
+  });
+  geometry.setAttribute('tileOffset', new THREE.InstancedBufferAttribute(offsets, 2));
+  geometry.setAttribute('mediaKind', new THREE.InstancedBufferAttribute(kinds, 1));
+  geometry.setAttribute('itemPhase', new THREE.InstancedBufferAttribute(phases, 1));
+  geometry.setAttribute('itemOrbit', new THREE.InstancedBufferAttribute(orbits, 1));
+  geometry.setAttribute('itemHeight', new THREE.InstancedBufferAttribute(heights, 1));
+  geometry.setAttribute('itemDrift', new THREE.InstancedBufferAttribute(drifts, 1));
+  geometry.setAttribute('itemSpin', new THREE.InstancedBufferAttribute(spins, 1));
+  geometry.setAttribute('itemHovered', new THREE.InstancedBufferAttribute(hoverFlags, 1));
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      atlas: { value: atlas }, uGlow: { value: settings.shaderStrength }, uTime: { value: 0 },
+      uSpeed: { value: settings.speed }, uFloat: { value: settings.float }, uTilt: { value: settings.tilt },
+      uRadius: { value: settings.radius }, uSpread: { value: settings.spread }, uCardSize: { value: settings.cardSize },
+    },
+    vertexShader: [
+      'attribute vec2 tileOffset;attribute float mediaKind;attribute float itemPhase;attribute float itemOrbit;attribute float itemHeight;attribute float itemDrift;attribute float itemSpin;attribute float itemHovered;',
+      'uniform float uTime;uniform float uSpeed;uniform float uFloat;uniform float uTilt;uniform float uRadius;uniform float uSpread;uniform float uCardSize;',
+      'varying vec2 vUv;varying vec2 vLocal;varying float vKind;',
+      `void main(){vUv=tileOffset+uv/${atlasGrid}.0;vLocal=uv;vKind=mediaKind;`,
+      'float angle=itemPhase+uTime*uSpeed*(0.35+itemOrbit*0.12);float radius=uRadius+itemOrbit*uSpread;',
+      'vec3 center=vec3(cos(angle)*radius,itemHeight+sin(uTime*itemDrift+itemPhase)*uFloat+sin(angle)*sin(uTilt+itemOrbit*0.08),sin(angle)*radius);',
+      'float spinAngle=itemSpin+sin(uTime*0.7+itemPhase)*0.14;float c=cos(spinAngle);float s=sin(spinAngle);',
+      'vec2 local=mat2(c,s,-s,c)*position.xy;float scale=uCardSize*(itemHovered>0.5?1.2:1.0);',
+      'if(mediaKind<1.5)local*=vec2(1.25,0.76)*scale;else if(mediaKind<3.5)local*=vec2(mediaKind<2.5?1.0:1.1,mediaKind<2.5?1.0:0.82)*scale;else local*=vec2(0.8,1.0)*scale;',
+      'vec3 card=mat3(instanceMatrix)*vec3(local,0.0);gl_Position=projectionMatrix*viewMatrix*modelMatrix*vec4(center+card,1.0);}',
+    ].join(String.fromCharCode(10)),
+    fragmentShader: [
+      'uniform sampler2D atlas;uniform float uGlow;varying vec2 vUv;varying vec2 vLocal;varying float vKind;',
+      'void main(){vec2 p=vLocal-0.5;vec2 sampleUv=vUv;vec3 trim=vec3(0.12,0.16,0.25);vec4 color;',
+      'if(vKind<1.5){if(abs(p.x)>0.49||abs(p.y)>0.47)discard;float edge=step(vLocal.x,0.13)+step(0.87,vLocal.x);float hole=step(0.64,fract(vLocal.y*11.0));if(edge>0.5&&hole>0.5)discard;color=texture2D(atlas,vUv);if(edge>0.5)color.rgb=mix(color.rgb,trim,0.68);}',
+      'else if(vKind<2.5){float r=length(p);if(r>0.49)discard;color=texture2D(atlas,vUv);float groove=1.0-smoothstep(0.006,0.016,abs(fract(r*19.0)-0.5));color.rgb*=1.0-groove*0.17;float label=smoothstep(0.14,0.125,r);if(label>0.5)color.rgb=mix(color.rgb,vec3(0.92,0.76,0.31),0.8);}',
+      'else if(vKind<3.5){if(abs(p.x)>0.46||p.y<-0.49||p.y>0.40)discard;sampleUv=vUv+vec2(0.0,0.10/32.0);color=vec4(vec3(0.91,0.86,0.65),1.0);if(abs(p.x)<0.39&&p.y>-0.38&&p.y<0.32)color=texture2D(atlas,sampleUv);if(abs(p.x)<0.025&&p.y<0.32&&p.y>-0.38)color.rgb*=0.86;}',
+      'else{if(vLocal.x<0.06||vLocal.x>0.94||vLocal.y<0.06||vLocal.y>0.94)discard;color=vec4(vec3(0.94,0.9,0.75),1.0);if(vLocal.x>0.12&&vLocal.x<0.88&&vLocal.y>0.16&&vLocal.y<0.86){vec2 photoUv=(vLocal-vec2(0.12,0.16))/vec2(0.76,0.70);sampleUv=vUv+(photoUv-vLocal)/32.0;color=texture2D(atlas,sampleUv);}}',
+      'color.rgb*=0.88+uGlow*0.24;gl_FragColor=color;',
+      '#include <tonemapping_fragment>',
+      '#include <colorspace_fragment>',
+      '}',
+    ].join(String.fromCharCode(10)),
+  });
+  mesh = new THREE.InstancedMesh(geometry, material, visible.length); mesh.frustumCulled = false;
+  mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage); orbitGroup.add(mesh); updateBillboards();
+}
+
+function kindCode(kind: MediaKind) { return kind === 'VIDEO' ? 1 : kind === 'AUDIO' ? 2 : kind === 'ARTICLE' ? 3 : 4; }
+
+function buildRings() {
+  rings.forEach((ring) => { orbitGroup.remove(ring); ring.geometry.dispose(); disposeMaterial(ring.material); }); rings = [];
+  for (let index = 0; index < settings.orbitCount; index++) {
+    const radius = settings.radius + index * settings.spread;
+    const points = Array.from({ length: 181 }, (_, step) => { const angle = step / 180 * Math.PI * 2; return new THREE.Vector3(Math.cos(angle) * radius, Math.sin(angle) * Math.sin(settings.tilt + index * .08), Math.sin(angle) * radius); });
+    const ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(points), new THREE.LineBasicMaterial({ color: settings.orbitColor, transparent: true, opacity: .2 }));
+    orbitGroup.add(ring); rings.push(ring);
+  }
+}
+
+function assignOrbits() {
+  const random = randomGenerator(settings.seed);
+  items = items.map((item, index) => ({ ...item, color: colors[index % colors.length], phase: random() * Math.PI * 2, orbit: Math.floor(random() * settings.orbitCount), height: (random() - .5) * .6, drift: random() * 6 + 1, spin: (random() - .5) * .8 }));
+}
+
+function rebuild(options: { data?: boolean; positions?: boolean; rings?: boolean; camera?: boolean; tilesFrom?: number } = { data: true, positions: true, rings: true, camera: true }) {
+  if (options.positions) assignOrbits();
+  if (options.camera) updateCamera();
+  if (options.rings) buildRings();
+  if (options.data && hovered >= 0) setHovered(-1);
+  const visibleCount = Math.min(settings.count, items.length);
+  if (!mesh || mesh.count !== visibleCount || options.data || options.positions) createMesh();
+  if (options.data) { resetAtlas(items); void loadTileImages(); }
+  else if (options.tilesFrom !== undefined) { resetAtlas(items.slice(options.tilesFrom), options.tilesFrom); void loadTileImages(options.tilesFrom); }
+  document.querySelector('#object-count')!.textContent = `OBJECTS · ${Math.min(settings.count, items.length)} / ${totalItems || items.length}`;
+  if (options.data) { hovered = -1; focusIndex = -1; setFocus(items.length ? 0 : -1); }
+}
+
+function updateCamera() {
+  camera.position.set(0, settings.cameraDistance * .41, settings.cameraDistance * .91);
+  camera.lookAt(0, 0, 0); updateBillboards();
+}
+
+function updateBillboards() {
+  if (!mesh) return;
+  object.position.set(0, 0, 0); object.quaternion.copy(camera.quaternion); object.scale.set(1, 1, 1); object.updateMatrix();
+  for (let index = 0; index < mesh.count; index++) mesh.setMatrixAt(index, object.matrix);
+  mesh.instanceMatrix.needsUpdate = true;
+}
+
+function resize() {
+  const width = host.clientWidth || innerWidth; const height = host.clientHeight || innerHeight;
+  camera.aspect = width / height; camera.updateProjectionMatrix(); renderer.setSize(width, height, false);
+}
+
+function update(time: number, delta: number) {
+  mouseX += (targetX - mouseX) * .035;
+  if (!dragging && Math.abs(dragVelocity) > 0.00002) { dragAngle += dragVelocity * delta; dragVelocity *= Math.exp(-4.2 * delta); }
+  if (mesh?.material instanceof THREE.ShaderMaterial) {
+    const uniforms = mesh.material.uniforms;
+    uniforms.uTime.value = time; uniforms.uGlow.value = settings.shaderStrength;
+    uniforms.uSpeed.value = settings.speed; uniforms.uFloat.value = settings.float;
+    uniforms.uTilt.value = settings.tilt; uniforms.uRadius.value = settings.radius;
+    uniforms.uSpread.value = settings.spread; uniforms.uCardSize.value = settings.cardSize;
+  }
+  orbitGroup.rotation.y = dragAngle + mouseX * settings.mouseTilt;
+  orbitGroup.rotation.x = 0;
+  if (pendingHover && !dragging) { const event = pendingHover; pendingHover = null; hitTest(event); }
+}
+
+function animate() {
+  if (document.hidden) { rafId = 0; return; }
+  rafId = requestAnimationFrame(animate); const delta = Math.min(clock.getDelta(), .05); update(clock.elapsedTime, delta); renderer.render(scene, camera); fpsCount++; framesRendered++;
+  const now = performance.now(); if (now - fpsTime > 600) { document.querySelector('#perf')!.textContent = `FPS ${Math.round(fpsCount * 1000 / (now - fpsTime))} · WEBGL`; fpsCount = 0; fpsTime = now; }
+}
+
+type ScreenCard = { center: THREE.Vector2; right: THREE.Vector2; up: THREE.Vector2; depth: number };
+
+function projectItem(index: number, time = clock.elapsedTime): ScreenCard | null {
+  const item = items[index]; if (!item) return null;
+  const radius = settings.radius + item.orbit * settings.spread;
+  const angle = item.phase + time * settings.speed * (.35 + item.orbit * .12);
+  const center = new THREE.Vector3(
+    Math.cos(angle) * radius,
+    item.height + Math.sin(time * item.drift + item.phase) * settings.float + Math.sin(angle) * Math.sin(settings.tilt + item.orbit * .08),
+    Math.sin(angle) * radius,
+  );
+  const spin = item.spin + Math.sin(time * .7 + item.phase) * .14;
+  const width = item.kind === 'VIDEO' ? 1.25 : item.kind === 'ARTICLE' ? 1.1 : item.kind === 'IMAGE' ? .8 : 1;
+  const height = item.kind === 'VIDEO' ? .76 : item.kind === 'ARTICLE' ? .82 : item.kind === 'IMAGE' ? 1 : 1;
+  const scale = settings.cardSize * (index === hovered ? 1.2 : 1);
+  const c = Math.cos(spin); const s = Math.sin(spin);
+  const halfWidth = scale * width / 2; const halfHeight = scale * height / 2;
+  const right = new THREE.Vector3(c * halfWidth, s * halfWidth, 0).applyQuaternion(camera.quaternion);
+  const up = new THREE.Vector3(-s * halfHeight, c * halfHeight, 0).applyQuaternion(camera.quaternion);
+  orbitGroup.updateMatrixWorld(true); camera.updateMatrixWorld(true);
+  center.applyMatrix4(orbitGroup.matrixWorld);
+  right.applyQuaternion(orbitGroup.quaternion); up.applyQuaternion(orbitGroup.quaternion);
+  const centerNdc = center.clone().project(camera);
+  const rightNdc = center.clone().add(right).project(camera);
+  const upNdc = center.clone().add(up).project(camera);
+  const rect = renderer.domElement.getBoundingClientRect();
+  const toScreen = (point: THREE.Vector3) => new THREE.Vector2(
+    rect.left + (point.x + 1) * rect.width / 2,
+    rect.top + (1 - point.y) * rect.height / 2,
+  );
+  const centerScreen = toScreen(centerNdc);
+  const cameraSpace = center.clone().applyMatrix4(camera.matrixWorldInverse);
+  return { center: centerScreen, right: toScreen(rightNdc).sub(centerScreen), up: toScreen(upNdc).sub(centerScreen), depth: -cameraSpace.z };
+}
+
+function isInsideItem(index: number, screen: ScreenCard, x: number, y: number) {
+  const dx = x - screen.center.x; const dy = y - screen.center.y;
+  const determinant = screen.right.x * screen.up.y - screen.right.y * screen.up.x;
+  if (Math.abs(determinant) < 0.001) return false;
+  const localX = (dx * screen.up.y - dy * screen.up.x) / determinant;
+  const localY = (screen.right.x * dy - screen.right.y * dx) / determinant;
+  const u = localX * .5 + .5; const v = localY * .5 + .5;
+  const pX = u - .5; const pY = v - .5; const item = items[index];
+  if (item.kind === 'AUDIO') return Math.hypot(pX, pY) <= .49;
+  if (item.kind === 'VIDEO') {
+    const edge = u < .13 || u > .87; const hole = (v * 11) % 1 >= .64;
+    return Math.abs(pX) <= .49 && Math.abs(pY) <= .47 && !(edge && hole);
+  }
+  if (item.kind === 'ARTICLE') return Math.abs(pX) <= .46 && pY >= -.49 && pY <= .40;
+  return u >= .06 && u <= .94 && v >= .06 && v <= .94;
+}
+
+function setHovered(index: number) {
+  if (hovered === index) return;
+  const attribute = mesh.geometry.getAttribute('itemHovered') as THREE.InstancedBufferAttribute;
+  if (hovered >= 0 && hovered < attribute.count) attribute.setX(hovered, 0);
+  hovered = index;
+  if (hovered >= 0 && hovered < attribute.count) attribute.setX(hovered, 1);
+  attribute.needsUpdate = true;
+}
+
+function hitTest(event: PointerEvent | MouseEvent) {
+  let nearest = -1; let nearestDepth = Infinity;
+  for (let index = 0; index < Math.min(items.length, mesh.count); index++) {
+    const screen = projectItem(index);
+    if (screen && screen.depth < nearestDepth && isInsideItem(index, screen, event.clientX, event.clientY)) {
+      nearest = index; nearestDepth = screen.depth;
+    }
+  }
+  setHovered(nearest); renderer.domElement.style.cursor = hovered >= 0 ? 'pointer' : dragging ? 'grabbing' : 'grab';
+  if (!dragging && hovered >= 0) setFocus(hovered);
+  return hovered;
+}
+
+function placeholderUrl(color: string, title: string) {
+  const safe = title.replace(/[&<>"']/g, '');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="100%" height="100%" fill="#10172d"/><circle cx="320" cy="210" r="132" fill="${color}" opacity=".7"/><path d="M0 365 Q320 80 640 365" fill="none" stroke="#edff72" stroke-width="5"/><text x="28" y="445" fill="#fff" font-family="monospace" font-size="22">${safe}</text></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+function setFocus(index: number) {
+  const item = items[index]; if (!item || focusIndex === index) return; focusIndex = index;
+  const image = document.querySelector<HTMLImageElement>('#focus-image')!;
+  image.onerror = () => { image.onerror = null; image.src = placeholderUrl(item.color, item.title); };
+  image.src = item.thumbnail || placeholderUrl(item.color, item.title);
+  document.querySelector('#focus-title')!.textContent = item.title;
+  document.querySelector('#focus-kind')!.textContent = `${item.kind} · ${item.feedTitle || item.channelTitle}`;
+}
+
+function openMedia(index: number) {
+  const item = items[index]; if (!item) return;
+  const panel = document.querySelector<HTMLElement>('#player')!; const content = document.querySelector<HTMLDivElement>('#player-content')!;
+  content.replaceChildren(); document.querySelector('#player-kind')!.textContent = item.kind; document.querySelector('#player-title')!.textContent = item.title;
+  document.querySelector('#player-source')!.textContent = `${item.feedTitle} · ${new Date(item.publishedAt).toLocaleDateString('ja-JP')}`;
+  const external = document.createElement('a'); external.href = item.url; external.target = '_blank'; external.rel = 'noopener noreferrer'; external.textContent = '記事を元サイトで開く ↗'; external.className = 'external-link';
+  if (demoMode) { external.removeAttribute('target'); external.removeAttribute('href'); external.textContent = '公開デモの合成サンプル'; }
+  const enclosure = item.enclosures.find((media) => media.mime_type.startsWith('audio/') || media.mime_type.startsWith('video/'));
+  if (item.kind === 'IMAGE') {
+    const image = new Image(); image.alt = item.title; image.src = item.thumbnail || placeholderUrl(item.color, item.title); image.onerror = () => { image.onerror = null; image.src = placeholderUrl(item.color, item.title); }; content.append(image);
+  } else if (item.kind === 'AUDIO' && enclosure) {
+    const audio = document.createElement('audio'); audio.controls = true; audio.autoplay = true; audio.src = enclosure.url; content.append(audio);
+  } else if (item.kind === 'VIDEO') {
+    const videoId = youtubeId(item.url);
+    if (enclosure?.mime_type.startsWith('video/')) { const video = document.createElement('video'); video.controls = true; video.autoplay = true; video.src = enclosure.url; content.append(video); }
+    else if (videoId) { const frame = document.createElement('iframe'); frame.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?autoplay=1`; frame.title = item.title; frame.allow = 'autoplay; encrypted-media; picture-in-picture'; frame.allowFullscreen = true; content.append(frame); }
+    else { const image = new Image(); image.alt = item.title; image.src = item.thumbnail || placeholderUrl(item.color, item.title); content.append(image); }
+  } else {
+    const article = document.createElement('div'); article.className = 'article-preview'; article.textContent = item.summary || '本文プレビューはありません。元サイトを開いてください。'; content.append(article);
+  }
+  content.append(external); panel.hidden = false;
+  if (item.status !== 'read') { item.status = 'read'; void api(`/entries/${item.id}/read`, { method: 'PUT' }).catch((error) => notify(error.message)); }
+}
+
+function youtubeId(value: string) {
+  try {
+    const url = new URL(value);
+    if (url.hostname === 'youtu.be') return url.pathname.slice(1).split('/')[0];
+    if (url.hostname.endsWith('youtube.com')) return url.searchParams.get('v') || url.pathname.split('/').filter(Boolean).at(-1) || null;
+  } catch { /* invalid external URL */ }
+  return null;
+}
+
+function closeMedia() {
+  const panel = document.querySelector<HTMLElement>('#player')!; const content = document.querySelector<HTMLDivElement>('#player-content')!;
+  content.querySelectorAll<HTMLMediaElement>('audio,video').forEach((media) => media.pause()); content.replaceChildren(); panel.hidden = true;
+}
+
+function notify(message: string) { const element = document.querySelector('#toast')!; element.textContent = message; element.classList.add('visible'); setTimeout(() => element.classList.remove('visible'), 2800); }
+function saveSettings() { localStorage.setItem('bfeed-playground-settings', JSON.stringify(settings)); notify('演出設定を保存しました'); }
+
+function importSettings(value: unknown) {
+  if (!value || typeof value !== 'object') throw new Error('設定を読み取れません');
+  const candidate = value as Partial<Settings>;
+  for (const key of Object.keys(defaults) as (keyof Settings)[]) {
+    if (typeof defaults[key] === 'number' && (typeof candidate[key] !== 'number' || !Number.isFinite(candidate[key]))) throw new Error('設定値が不正です');
+    if (typeof defaults[key] === 'string' && typeof candidate[key] !== 'string') throw new Error('設定値が不正です');
+  }
+  Object.assign(settings, candidate); settings.count = Math.max(20, Math.min(500, Math.round(settings.count))); settings.orbitCount = Math.max(2, Math.min(10, Math.round(settings.orbitCount)));
+  applyBackground(); rebuild({ data: false, positions: true, rings: true, camera: true, tilesFrom: 0 }); pane.refresh(); saveSettings();
+}
+
+function exportSettings() {
+  const link = document.createElement('a'); const blob = new Blob([JSON.stringify(settings, null, 2)], { type: 'application/json' });
+  link.href = URL.createObjectURL(blob); link.download = 'b-feed-orbit-preset.json'; link.click(); URL.revokeObjectURL(link.href);
+}
+
+function applyBackground() { document.documentElement.style.setProperty('--space-color', settings.background); }
+
+const pane = new Pane({ title: 'ORBIT CONTROLS', container: document.querySelector<HTMLDivElement>('#controls')! });
+pane.addBinding(settings, 'count', { min: 20, max: 500, step: 10, label: '表示数' }).on('change', async ({ value }) => { const previousCount = mesh?.count || 0; await ensureCount(value); rebuild({ data: false, positions: false, rings: false, camera: false, tilesFrom: Math.min(previousCount, value) }); });
+pane.addBinding(settings, 'orbitCount', { min: 2, max: 10, step: 1, label: '軌道数' }).on('change', () => rebuild({ data: false, positions: true, rings: true, camera: false }));
+pane.addBinding(settings, 'radius', { min: 2, max: 10, step: .1, label: '軌道半径' }).on('change', () => buildRings());
+pane.addBinding(settings, 'spread', { min: .4, max: 4, step: .1, label: '軌道間隔' }).on('change', () => buildRings());
+pane.addBinding(settings, 'speed', { min: -1, max: 1, step: .01, label: '周回速度' });
+pane.addBinding(settings, 'float', { min: 0, max: 1.5, step: .01, label: '浮遊量' });
+pane.addBinding(settings, 'tilt', { min: 0, max: .8, step: .01, label: '軌道傾き' }).on('change', () => buildRings());
+pane.addBinding(settings, 'cardSize', { min: .35, max: 1.5, step: .01, label: 'カードサイズ' });
+pane.addBinding(settings, 'cameraDistance', { min: 14, max: 38, step: .1, label: 'カメラ距離' }).on('change', updateCamera);
+pane.addBinding(settings, 'mouseTilt', { min: 0, max: .6, step: .01, label: 'マウス反応' });
+pane.addBinding(settings, 'orbitColor', { view: 'color', label: '軌道色' }).on('change', buildRings);
+pane.addBinding(settings, 'background', { view: 'color', label: '背景色' }).on('change', applyBackground);
+pane.addBinding(settings, 'shaderStrength', { min: 0, max: 1, step: .01, label: 'GLSL発光' });
+pane.addButton({ title: '設定を保存 / JSONを書き出す' }).on('click', () => { saveSettings(); exportSettings(); });
+pane.addButton({ title: 'JSONを読み込む' }).on('click', () => document.querySelector<HTMLInputElement>('#preset-file')!.click());
+pane.addButton({ title: '初期値に戻す' }).on('click', () => { Object.assign(settings, defaults); applyBackground(); rebuild({ data: false, positions: true, rings: true, camera: true, tilesFrom: 0 }); pane.refresh(); saveSettings(); });
+
+const fileInput = document.createElement('input'); fileInput.id = 'preset-file'; fileInput.type = 'file'; fileInput.accept = 'application/json'; fileInput.hidden = true; document.body.append(fileInput);
+fileInput.addEventListener('change', async () => { if (!fileInput.files?.[0]) return; try { importSettings(JSON.parse(await fileInput.files[0].text())); } catch { notify('設定ファイルを読み込めませんでした'); } fileInput.value = ''; });
+
+function toOrbiter(item: FeedItem, index: number): Orbiter {
+  return { ...item, color: colors[index % colors.length], phase: 0, orbit: 0, height: 0, drift: 1, spin: 0 };
+}
+
+async function ensureCount(target: number) {
+  if (loading) return;
+  loading = true;
+  try {
+    while (items.length < target && hasMore) {
+      const page = await listEntries(activeCategory, currentSearch, offset, Math.min(200, target - items.length));
+      appendPage(page);
+      if (!page.items.length) break;
+    }
+  } catch (error) { notify((error as Error).message); }
+  finally { loading = false; }
+}
+
+function appendPage(page: EntryPage) {
+  const existing = new Set(items.map((item) => item.id));
+  items.push(...page.items.filter((item) => !existing.has(item.id)).map(toOrbiter).map((item) => ({ ...item, phase: 0, orbit: 0, height: 0, drift: 1, spin: 0 })));
+  offset = page.offset + page.items.length; totalItems = page.total; hasMore = page.hasMore;
+}
+
+async function loadEntries(reset = false) {
+  if (loading) return;
+  loading = true; document.querySelector('#scene-loading')!.textContent = '軌道を組み替えています…';
+  try {
+    if (reset) { items = []; offset = 0; totalItems = 0; hasMore = true; }
+    const target = reset ? settings.count : Math.min(items.length + 100, settings.count + 100);
+    do {
+      const page = await listEntries(activeCategory, currentSearch, offset, Math.min(200, Math.max(1, target - items.length)));
+      appendPage(page);
+      if (!page.items.length || items.length >= target) break;
+    } while (hasMore);
+    rebuild(); document.querySelector<HTMLElement>('#scene-loading')!.hidden = items.length > 0;
+    if (!items.length) { document.querySelector('#scene-loading')!.textContent = '記事がありません。購読先を発掘して追加してください。'; notify('記事がありません。購読先を追加してください。'); }
+  } catch (error) {
+    document.querySelector<HTMLElement>('#scene-loading')!.hidden = false; document.querySelector<HTMLElement>('#scene-loading')!.textContent = 'Minifluxに接続できません。ComposeとAPIキーを確認してください。'; notify((error as Error).message);
+  } finally { loading = false; }
+}
+
+async function loadMore() {
+  if (loading || !hasMore || performance.now() - lastLoadMore < 500) return;
+  lastLoadMore = performance.now(); loading = true;
+  try {
+    const previousLength = items.length;
+    const page = await listEntries(activeCategory, currentSearch, offset, 100); appendPage(page);
+    const nextCount = Math.min(500, settings.count + 100);
+    if (items.length > nextCount) items = items.slice(-nextCount);
+    settings.count = Math.min(nextCount, items.length);
+    rebuild({ data: false, positions: true, rings: false, camera: false, tilesFrom: previousLength }); pane.refresh(); notify(`${items.length} / ${totalItems} 件を表示中`);
+  } catch (error) { notify((error as Error).message); }
+  finally { loading = false; }
+}
+
+async function selectRandom() {
+  if (loading) return; loading = true;
+  try {
+    const item = await getRandom(activeCategory, currentSearch);
+    items = [toOrbiter(item, 0), ...items.filter((candidate) => candidate.id !== item.id)];
+    focusIndex = -1; rebuild(); notify('蓄積記事全体からランダムに選びました');
+  } catch (error) { notify((error as Error).message); }
+  finally { loading = false; }
+}
+
+function drawChannels() {
+  const nav = document.querySelector<HTMLElement>('#channels')!; nav.replaceChildren();
+  const all = [{ id: -1, title: 'すべて', count: 0 }, ...channels];
+  for (const channel of all) {
+    const button = document.createElement('button'); button.textContent = channel.title; button.className = activeCategory === (channel.id < 0 ? null : channel.id) ? 'channel active' : 'channel';
+    button.addEventListener('click', () => { activeCategory = channel.id < 0 ? null : channel.id; drawChannels(); void loadEntries(true); }); nav.append(button);
+  }
+}
+
+async function refreshChannels() {
+  const result = await api<{ channels: Channel[] }>('/channels'); channels = result.channels; drawChannels();
+}
+
+function setupDiscovery() {
+  const panel = document.querySelector<HTMLElement>('#discovery')!;
+  const status = document.querySelector<HTMLElement>('#discovery-status')!;
+  const list = document.querySelector<HTMLElement>('#source-list')!;
+  let candidates: { url: string; host: string; hits: number; channel: string }[] = [];
+  let found: { url: string; title: string; sourceUrl: string; channel: string }[] = [];
+
+  document.querySelector('#open-discovery')!.addEventListener('click', () => { panel.hidden = false; });
+  document.querySelector('#close-discovery')!.addEventListener('click', () => { panel.hidden = true; });
+  document.querySelector('#analyze-discord')!.addEventListener('click', async () => {
+    const file = document.querySelector<HTMLInputElement>('#discord-file')!.files?.[0];
+    if (!file) { notify('Discord JSONファイルを選んでください'); return; }
+    try {
+      const result = await api<{ interestTerms: string[]; candidates: typeof candidates }>('/discord/analyze', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: await file.text() });
+      candidates = result.candidates; status.textContent = `関心候補: ${result.interestTerms.join(' · ') || '抽出なし'} / リンク ${candidates.length}件`;
+      document.querySelector('#candidate-urls')!.textContent = candidates.slice(0, 30).map((candidate) => `${candidate.url} (${candidate.hits})`).join('\n');
+      notify(`${candidates.length}件の共有URL候補を端末内で抽出しました`);
+    } catch (error) { notify((error as Error).message); }
+  });
+  document.querySelector('#validate-sources')!.addEventListener('click', async () => {
+    const manual = (document.querySelector<HTMLTextAreaElement>('#candidate-urls')!.value.match(/https?:\/\/[^\s<>"']+/g) || []).map((url) => url.replace(/[),.、。]+$/, ''));
+    const urls = [...new Set([...candidates.map((candidate) => candidate.url), ...manual])];
+    if (!urls.length) { notify('URLを貼り付けるかDiscord JSONを分析してください'); return; }
+    const validated: typeof found = [];
+    for (let start = 0; start < urls.length; start += 100) {
+      status.textContent = `購読先を検証中 ${Math.min(start + 100, urls.length)} / ${urls.length}`;
+      const result = await jsonPost<{ results: { sourceUrl: string; feeds: { url: string; title: string }[]; error: string | null }[] }>('/discover/batch', { urls: urls.slice(start, start + 100) });
+      for (const row of result.results) for (const feed of row.feeds) {
+        const match = candidates.find((candidate) => candidate.url === row.sourceUrl);
+        validated.push({ url: feed.url, title: feed.title || row.sourceUrl, sourceUrl: row.sourceUrl, channel: match?.channel || '発掘' });
+      }
+    }
+    found = [...new Map(validated.map((feed) => [feed.url, feed])).values()];
+    renderFeedCandidates(); status.textContent = `登録可能なフィード: ${found.length}件 / 調査URL: ${urls.length}件`;
+  });
+  function renderFeedCandidates() {
+    list.replaceChildren();
+    for (const [index, item] of found.entries()) {
+      const row = document.createElement('label'); row.className = 'source-row';
+      const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = true; checkbox.dataset.feedIndex = String(index);
+      const detail = document.createElement('span'); detail.innerHTML = `<strong></strong><small></small>`; detail.querySelector('strong')!.textContent = item.title; detail.querySelector('small')!.textContent = item.url;
+      const select = document.createElement('select'); select.dataset.category = String(index); select.innerHTML = '<option value="">チャンネルなし</option>';
+      for (const channel of channels) { const option = document.createElement('option'); option.value = String(channel.id); option.textContent = channel.title; if (channel.title === item.channel) option.selected = true; select.append(option); }
+      row.append(checkbox, detail, select); list.append(row);
+    }
+  }
+  document.querySelector('#bulk-add')!.addEventListener('click', async () => {
+    const selected = [...list.querySelectorAll<HTMLInputElement>('input[type=checkbox]:checked')].map((checkbox) => {
+      const index = Number(checkbox.dataset.feedIndex); const select = list.querySelector<HTMLSelectElement>(`select[data-category="${index}"]`)!;
+      return { url: found[index].url, category_id: select.value ? Number(select.value) : null };
+    });
+    if (!selected.length) { notify('追加するフィードを選択してください'); return; }
+    try { const result = await jsonPost<{ added: number }>('/feeds/bulk', { feeds: selected }); status.textContent = `${result.added}件を登録しました。Minifluxが定期巡回します。`; await refreshChannels(); notify(`${result.added}件のフィードを登録しました`); }
+    catch (error) { notify((error as Error).message); }
+  });
+  document.querySelector('#new-channel')!.addEventListener('click', async () => {
+    const title = prompt('新しいチャンネル名'); if (!title?.trim()) return;
+    try { await jsonPost('/categories', { title }); await refreshChannels(); notify(`チャンネル「${title}」を作りました`); }
+    catch (error) { notify((error as Error).message); }
+  });
+  document.querySelector('#export-opml')!.addEventListener('click', () => { window.location.href = '/api/opml'; });
+  document.querySelector('#import-opml')!.addEventListener('change', async (event) => {
+    const file = (event.target as HTMLInputElement).files?.[0]; if (!file) return;
+    try { await api('/opml', { method: 'POST', headers: { 'Content-Type': 'text/xml' }, body: await file.text() }); await refreshChannels(); notify('OPMLを読み込みました'); }
+    catch (error) { notify((error as Error).message); }
+  });
+}
+
+function setupSubscriptions() {
+  const panel = document.querySelector<HTMLElement>('#subscriptions')!;
+  const list = document.querySelector<HTMLElement>('#subscription-list')!;
+  const status = document.querySelector<HTMLElement>('#subscription-status')!;
+  const categorySelect = document.querySelector<HTMLSelectElement>('#subscription-category')!;
+  const updateCategories = () => {
+    categorySelect.replaceChildren(new Option('チャンネルなし', ''));
+    for (const channel of channels) categorySelect.append(new Option(channel.title, String(channel.id)));
+  };
+  const render = (feeds: FeedSubscription[]) => {
+    list.replaceChildren();
+    for (const feed of feeds) {
+      const row = document.createElement('div'); row.className = 'subscription-row';
+      const detail = document.createElement('span');
+      const title = document.createElement('strong'); title.textContent = feed.title;
+      const url = document.createElement('small'); url.textContent = `${feed.disabled ? '停止中' : '巡回中'} · ${feed.feedUrl}`;
+      detail.append(title, url);
+      const toggle = document.createElement('button'); toggle.type = 'button'; toggle.textContent = feed.disabled ? '再開' : '購読停止'; toggle.setAttribute('aria-label', `${feed.disabled ? '再開' : '購読停止'}: ${feed.title}`);
+      toggle.addEventListener('click', async () => {
+        toggle.disabled = true;
+        try { const updated = await setFeedDisabled(feed.id, !feed.disabled); render(feeds.map((item) => item.id === feed.id ? updated : item)); status.textContent = updated.disabled ? '購読を停止しました。取得済みの記事は保持しています。' : '購読を再開しました。'; }
+        catch (error) { status.textContent = (error as Error).message; toggle.disabled = false; }
+      });
+      row.append(detail, toggle); list.append(row);
+    }
+    status.textContent = `${feeds.length}件（巡回中 ${feeds.filter((feed) => !feed.disabled).length}件 / 停止中 ${feeds.filter((feed) => feed.disabled).length}件）`;
+  };
+  document.querySelector('#open-subscriptions')!.addEventListener('click', async () => {
+    panel.hidden = false; updateCategories(); status.textContent = '購読先を読み込み中…';
+    try { render(await listFeeds()); } catch (error) { status.textContent = (error as Error).message; }
+  });
+  document.querySelector('#close-subscriptions')!.addEventListener('click', () => { panel.hidden = true; });
+  document.querySelector<HTMLFormElement>('#subscription-form')!.addEventListener('submit', async (event) => {
+    event.preventDefault(); const urlInput = document.querySelector<HTMLInputElement>('#subscription-url')!; const submit = (event.currentTarget as HTMLFormElement).querySelector<HTMLButtonElement>('button[type=submit]')!;
+    submit.disabled = true; status.textContent = '購読先を追加しています…';
+    try {
+      await addFeed(urlInput.value.trim(), categorySelect.value ? Number(categorySelect.value) : null);
+      urlInput.value = ''; render(await listFeeds()); await refreshChannels(); notify('フィードを購読しました');
+    } catch (error) { status.textContent = (error as Error).message; }
+    finally { submit.disabled = false; }
+  });
+}
+
+const saved = localStorage.getItem('bfeed-playground-settings');
+if (saved) { try { const candidate = JSON.parse(saved) as Partial<Settings>; if (candidate && typeof candidate === 'object') Object.assign(settings, candidate); } catch { localStorage.removeItem('bfeed-playground-settings'); } }
+const requestedCount = Number(new URLSearchParams(location.search).get('count'));
+if (Number.isFinite(requestedCount) && requestedCount >= 20 && requestedCount <= 500) settings.count = requestedCount;
+applyBackground(); resetAtlas([]); createMesh(); buildRings(); resize(); animate(); window.addEventListener('resize', resize);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (rafId) cancelAnimationFrame(rafId); rafId = 0; }
+  else if (!rafId) { clock.getDelta(); fpsCount = 0; fpsTime = performance.now(); rafId = requestAnimationFrame(animate); }
+});
+renderer.domElement.addEventListener('pointerdown', (event) => { dragging = true; dragMoved = false; pointerX = event.clientX; pointerTime = performance.now(); dragVelocity = 0; renderer.domElement.setPointerCapture(event.pointerId); renderer.domElement.style.cursor = 'grabbing'; });
+let pointerDownX = 0;
+renderer.domElement.addEventListener('pointerdown', (event) => { pointerDownX = event.clientX; }, { capture: true });
+renderer.domElement.addEventListener('pointermove', (event) => {
+  if (dragging) { const now = performance.now(); const dx = event.clientX - pointerX; const elapsed = Math.max(1, now - pointerTime); if (Math.abs(event.clientX - pointerDownX) > 5) dragMoved = true; pointerX = event.clientX; pointerTime = now; dragAngle += dx * .006; dragVelocity = dx * .006 / (elapsed / 1000); return; }
+  targetX = (event.clientX / innerWidth - .5) * 2; pendingHover = event;
+});
+renderer.domElement.addEventListener('pointerup', () => { dragging = false; renderer.domElement.style.cursor = hovered >= 0 ? 'pointer' : 'grab'; });
+renderer.domElement.addEventListener('pointercancel', () => { dragging = false; });
+renderer.domElement.addEventListener('click', (event) => { if (dragMoved) { dragMoved = false; return; } const index = hitTest(event); if (index >= 0) openMedia(index); });
+renderer.domElement.addEventListener('wheel', (event) => { if (event.deltaY > 0) void loadMore(); }, { passive: true });
+document.querySelector('#close-player')!.addEventListener('click', closeMedia);
+document.querySelector('#shuffle')!.addEventListener('click', () => { settings.seed = Math.floor(Math.random() * 100000); dragAngle = 0; rebuild(); notify('軌道を組み替えました'); });
+document.querySelector('#random-item')!.addEventListener('click', () => void selectRandom());
+document.querySelector('#focus-card')!.addEventListener('click', () => { if (focusIndex >= 0) openMedia(focusIndex); });
+document.querySelector('#load-more')!.addEventListener('click', () => void loadMore());
+document.querySelector('#search-form')!.addEventListener('submit', (event) => { event.preventDefault(); currentSearch = document.querySelector<HTMLInputElement>('#search')!.value.trim(); void loadEntries(true); });
+document.querySelector('#clear-search')!.addEventListener('click', () => { document.querySelector<HTMLInputElement>('#search')!.value = ''; currentSearch = ''; void loadEntries(true); });
+setupDiscovery();
+setupSubscriptions();
+if (demoMode) {
+  document.querySelector<HTMLElement>('#open-discovery')!.hidden = true;
+  document.querySelector<HTMLElement>('#open-subscriptions')!.hidden = true;
+  document.querySelector('#connection-status')!.textContent = 'PUBLIC · LOCAL SAMPLE';
+}
+
+window.__BFEED__ = {
+  settings, getItems: () => items, setCount: async (count) => { const previousCount = mesh?.count || 0; settings.count = count; await ensureCount(count); rebuild({ data: false, positions: false, rings: false, camera: false, tilesFrom: Math.min(previousCount, count) }); pane.refresh(); }, openMedia, getDrawCalls: () => renderer.info.render.calls, getFrameCount: () => framesRendered, getRendererMemory: () => ({ geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures }),
+  getOrbitState: () => ({ x: orbitGroup.rotation.x, y: orbitGroup.rotation.y, cameraX: camera.position.x, cameraY: camera.position.y, cameraZ: camera.position.z }),
+  getItemScreenPoint: (index) => {
+    if (!mesh || index < 0 || index >= mesh.count) return null;
+    const point = projectItem(index)?.center; return point ? { x: point.x, y: point.y } : null;
+  },
+};
+
+async function init() {
+  try { await refreshChannels(); const result = await api<{ connected: boolean; username: string }>('/status'); if (!demoMode) document.querySelector('#connection-status')!.textContent = `MINIFLUX · ${result.username}`; await loadEntries(true); }
+  catch (error) { document.querySelector('#connection-status')!.textContent = 'MINIFLUX · OFFLINE'; document.querySelector<HTMLElement>('#scene-loading')!.hidden = false; document.querySelector<HTMLElement>('#scene-loading')!.textContent = 'Minifluxに接続できません。Docker ComposeとAPIキーを確認してください。'; notify((error as Error).message); }
+}
+
+void init();

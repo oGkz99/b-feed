@@ -1,0 +1,63 @@
+import type { Channel, EntryPage, FeedItem, FeedSubscription } from './api';
+
+const palette = ['#edff72', '#f7a75b', '#a5d6cb', '#db89ae', '#8aa6ff', '#dfd170', '#c2a5ec', '#75b9e1'];
+const titles = [
+  'The Sprightly Civil Servant', '壊れた風景', 'Skale Tracker 0.81', 'OP-NEON LIGHT', 'Data and Signal',
+  '個人サイト観測記録', 'Tiny World Wide Web', '夜のアーカイブ', 'Pixel Radio', 'Moving Image Notes',
+  '手製本とリソグラフ', 'Old Web Garden', '記号の標本室', 'Archive of Play', '泡のような音楽',
+  'Web日記の記憶', 'Low Poly Laboratory', 'Garden of Links', '見えない映画', '小さなコンピュータ博物館',
+];
+const kinds = ['VIDEO', 'AUDIO', 'IMAGE', 'ARTICLE'] as const;
+const channels: Channel[] = [
+  { id: 1, title: '映像', count: 6 }, { id: 2, title: '音楽', count: 6 }, { id: 3, title: '美術', count: 6 },
+  { id: 4, title: '文学', count: 5 }, { id: 5, title: '技術', count: 5 }, { id: 6, title: 'アーカイブ', count: 5 },
+];
+
+function thumbnail(index: number, title: string) {
+  const hue = palette[index % palette.length];
+  const shape = index % 3 === 0
+    ? `<circle cx="150" cy="120" r="72" fill="${hue}"/><circle cx="150" cy="120" r="28" fill="#10172d"/>`
+    : index % 3 === 1
+      ? `<path d="M24 184 112 32l66 98 38-54 62 108z" fill="${hue}"/><path d="m0 201 300-30v69H0z" fill="#f7a75b"/>`
+      : `<path d="M48 30h205v172H48z" fill="${hue}"/><path d="M64 48h172v98H64z" fill="#10172d"/><path d="M64 160h120v6H64zM64 174h170v5H64z" fill="#10172d"/>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="240" viewBox="0 0 300 240"><rect width="300" height="240" fill="#10172d"/><path d="M0 0h300v240H0z" fill="#ffffff" opacity=".035"/>${shape}<text x="14" y="222" fill="#fff" font-family="monospace" font-size="12">${title.replace(/[&<>"']/g, '')}</text></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+function wavUrl() {
+  const sampleRate = 8000; const length = sampleRate; const bytes = new ArrayBuffer(44 + length * 2); const view = new DataView(bytes);
+  const write = (offset: number, value: string) => [...value].forEach((character, index) => view.setUint8(offset + index, character.charCodeAt(0)));
+  write(0, 'RIFF'); view.setUint32(4, 36 + length * 2, true); write(8, 'WAVE'); write(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, sampleRate, true); view.setUint32(28, sampleRate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true); write(36, 'data'); view.setUint32(40, length * 2, true);
+  for (let index = 0; index < length; index++) view.setInt16(44 + index * 2, Math.sin(index / sampleRate * Math.PI * 2 * 440) * 3500 * (1 - index / length), true);
+  let binary = ''; for (const byte of new Uint8Array(bytes)) binary += String.fromCharCode(byte);
+  return `data:audio/wav;base64,${btoa(binary)}`;
+}
+
+const audioSample = wavUrl();
+const entries: FeedItem[] = Array.from({ length: 64 }, (_, index) => {
+  const kind = kinds[index % kinds.length]; const title = titles[index % titles.length]; const category = channels[index % channels.length];
+  return {
+    id: String(index + 1), title, url: `#demo/${index + 1}`, content: `B-feed公開デモ用の合成コンテンツです。\n\n${title} — 文化の断片に、まず触れてみる。`, summary: `これは公開デモ用に生成したサンプルです。実際の購読データや外部コンテンツは含みません。${title}`,
+    publishedAt: new Date(Date.UTC(2000 + index % 27, index % 12, index % 27 + 1)).toISOString(), status: 'unread', starred: false, tags: ['sample', category.title],
+    feedId: 1, feedTitle: 'B-feed Demo Archive', feedUrl: '#demo-feed', channelId: category.id, channelTitle: category.title, kind,
+    enclosures: kind === 'AUDIO' ? [{ url: audioSample, mime_type: 'audio/wav' }] : [], thumbnail: thumbnail(index, title),
+  };
+});
+
+const feeds: FeedSubscription[] = [{ id: 1, title: 'B-feed Demo Archive', feedUrl: 'demo://synthetic', siteUrl: '#demo', disabled: false, category: null }];
+
+export async function demoRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const method = init?.method?.toUpperCase() || 'GET'; const [pathname, query = ''] = path.split('?'); const params = new URLSearchParams(query);
+  if (pathname === '/status') return { connected: true, username: 'PUBLIC DEMO' } as T;
+  if (pathname === '/channels') return { channels } as T;
+  if (pathname === '/feeds') return feeds as T;
+  if (pathname === '/entries' && method === 'GET') {
+    const categoryId = params.get('category_id'); const search = (params.get('search') || '').toLocaleLowerCase();
+    const filtered = entries.filter((entry) => (!categoryId || entry.channelId === Number(categoryId)) && (!search || `${entry.title} ${entry.summary}`.toLocaleLowerCase().includes(search)));
+    const offset = Number(params.get('offset') || 0); const limit = Number(params.get('limit') || 80); const items = filtered.slice(offset, offset + limit);
+    return { items, total: filtered.length, offset, limit, hasMore: offset + items.length < filtered.length } satisfies EntryPage as T;
+  }
+  if (pathname === '/random') return entries[Math.floor(Math.random() * entries.length)] as T;
+  if (/^\/entries\/\d+\/read$/.test(pathname) && method === 'PUT') return { ok: true } as T;
+  throw new Error('この操作は公開デモでは利用できません');
+}

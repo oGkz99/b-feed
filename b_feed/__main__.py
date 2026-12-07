@@ -1,4 +1,5 @@
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -34,6 +35,8 @@ def main():
     serve = subcommands.add_parser("serve", help="ローカルでホームを開く")
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--sources", type=Path, default=Path("sources.toml"))
+    rss = subcommands.add_parser("rss", help="Miniflux連携の3D RSS探索画面を起動する")
+    rss.add_argument("--port", type=int)
     discord = subcommands.add_parser("import-discord", help="DiscordChatExporter の JSON を取り込む")
     discord.add_argument("--from-dir", type=Path)
     collection = subcommands.add_parser("collect", help="公開情報源を１回収集する")
@@ -54,6 +57,23 @@ def main():
         from b_feed.web import create_app
 
         uvicorn.run(create_app(args.data_dir, args.sources), host="127.0.0.1", port=args.port, access_log=False)
+        return 0
+    if args.command == "rss":
+        # Composeと共有する単純なKEY=VALUE形式の.envを読む。既存の環境変数を優先する。
+        env_path = Path(".env")
+        if env_path.is_file():
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    key, value = line.split("=", 1)
+                    os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+        import uvicorn
+        from b_feed.rss_app import create_rss_app
+
+        uvicorn.run(
+            create_rss_app(data_root=Path(os.environ.get("BFEED_DATA_DIR", args.data_dir))), host="127.0.0.1",
+            port=args.port or int(os.environ.get("BFEED_PORT", "8765")), access_log=False,
+        )
         return 0
     if args.command == "import-discord":
         return import_discord(args.data_dir, args.from_dir)

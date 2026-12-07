@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#080d20" />
+    <title>B-feed / 文化の軌道観測所</title>
+  </head>
+  <body>
+    <div id="app">
+      <header class="masthead">
+        <a class="wordmark" href="/" aria-label="B-feed">B-feed<span>✳</span></a>
+        <div id="connection-status" class="connection-status"><span class="status-light"></span>接続中…</div>
+        <nav id="channels" class="channels" aria-label="チャンネル"></nav>
+        <form id="search-form" class="search-form">
+          <input id="search" type="search" placeholder="タイトルや内容を探す" aria-label="タイトルや内容を探す" />
+          <button type="submit" aria-label="検索">⌕</button>
+          <button id="clear-search" type="button" aria-label="検索を消す">×</button>
+        </form>
+        <button id="shuffle" class="action-button">宇宙をまぜる ↻</button>
+        <button id="random-item" class="action-button">ランダム探索 🎲</button>
+        <button id="open-discovery" class="action-button">購読先を発掘 ＋</button>
+        <button id="open-subscriptions" class="action-button">購読管理 ☷</button>
+      </header>
+      <main>
+        <div class="scene-label"><span>文化の軌道観測所 / ORBITAL INDEX</span><span id="object-count">OBJECTS · 0</span></div>
+        <section id="scene" aria-label="文化コンテンツの軌道">
+          <div id="scene-loading">軌道を準備中…</div>
+        </section>
+        <button id="focus-card" class="focus-card" aria-label="注目作品を開く">
+          <img id="focus-image" alt="注目作品のサムネイル" />
+          <span id="focus-kind">ARTICLE</span>
+          <strong id="focus-title">気になったものに、まず触れてみる。</strong>
+        </button>
+        <button id="load-more" class="load-more">さらに読み込む ↓</button>
+        <div class="bottom-bar">
+          <span>気になったものに、まず触れてみる。 横ドラッグで宇宙を回転。</span>
+          <span id="perf">FPS -- · WEBGL</span>
+        </div>
+      </main>
+      <aside id="player" class="player" aria-label="作品を開く" hidden>
+        <button id="close-player" class="close-button" aria-label="閉じる">×</button>
+        <div class="player-heading"><span id="player-kind">ARTICLE</span><h2 id="player-title"></h2><small id="player-source"></small></div>
+        <div id="player-content" class="player-content"></div>
+      </aside>
+      <section id="discovery" class="discovery" aria-label="購読先を発掘" hidden>
+        <div class="discovery-head"><div><small>B-FEED SOURCE LAB</small><h2>購読先を発掘</h2></div><button id="close-discovery" class="close-button" aria-label="閉じる">×</button></div>
+        <p>Discord JSONやURLから候補を集め、Minifluxで検証してから登録します。JSONはこのPCのB-feedだけで処理します。</p>
+        <label class="file-label">DiscordChatExporter JSON <input id="discord-file" type="file" accept="application/json,.json" /></label>
+        <div class="discovery-actions"><button id="analyze-discord" class="action-button">端末内で関心分析</button><button id="new-channel" class="action-button">チャンネルを作る ＋</button></div>
+        <label for="candidate-urls">共有URL / 購読候補URL</label>
+        <textarea id="candidate-urls" rows="5" placeholder="https://example.org/\n候補を改行で貼り付け"></textarea>
+        <div class="discovery-actions"><button id="validate-sources" class="action-button primary">購読先を検証</button><span id="discovery-status" role="status"></span></div>
+        <div id="source-list" class="source-list"></div>
+        <div class="discovery-actions"><button id="bulk-add" class="action-button primary">選択したフィードを一括登録</button><button id="export-opml" class="action-button">OPMLを書き出す</button><label class="action-button file-label">OPML読込<input id="import-opml" type="file" accept=".opml,.xml,text/xml,application/xml" /></label></div>
+      </section>
+      <section id="subscriptions" class="subscriptions" aria-label="RSS購読管理" hidden>
+        <div class="discovery-head"><div><small>B-FEED SUBSCRIPTIONS</small><h2>RSS購読管理</h2></div><button id="close-subscriptions" class="close-button" aria-label="閉じる">×</button></div>
+        <form id="subscription-form" class="subscription-form"><label for="subscription-url">フィードURLから追加</label><div><input id="subscription-url" type="url" placeholder="https://example.org/feed.xml" required /><button class="action-button primary" type="submit">購読する ＋</button></div><label for="subscription-category">チャンネル</label><select id="subscription-category"><option value="">チャンネルなし</option></select></form>
+        <p class="subscription-note">停止するとMinifluxの巡回を止めます。取得済みの記事と閲覧状態は保持され、いつでも再開できます。</p>
+        <div id="subscription-status" role="status"></div><div id="subscription-list" class="subscription-list"></div>
+      </section>
+      <div id="controls" aria-label="演出調整"></div>
+      <input id="preset-file" type="file" accept="application/json" hidden />
+      <div id="toast" role="status" aria-live="polite"></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
