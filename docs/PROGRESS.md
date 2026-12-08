@@ -2,7 +2,7 @@
 
 ## 現在のGoal
 
-8項目の実装、ローカル検証、GitHub Pagesデモ・CI/CDの準備が完了。ユーザーの公開許可を受け、初回push・デプロイと公開URLの確認中。
+8項目の実装・ローカル検証を完了し、公開許可後にGitHub Pagesへ公開。Actionsと公開URLの動作を確認済み。
 
 ## 達成状況
 
@@ -15,7 +15,7 @@
 | クリック | 画面投影後のシルエットと奥行きから最前面を選択。ドラッグ後の誤クリック抑止、フレーム単位のhover判定、即時詳細表示を確認。 |
 | メディア形状 | GLSLで映像フィルム、音楽レコード、記事新聞、写真の形状を描き分ける。 |
 | 読込 | 32pxセルの24×24 atlas（576枠、最大表示500件）、最大6並列の遅延画像読込、失敗時のプレースホルダー、URL別Promiseキャッシュ。設定変更時の不要な画像再読込を抑制。 |
-| Pages | 合成データだけの静的デモ、スクリーンショット、README、GitHub Actions workflowを作成。公開とpushは未実施。 |
+| Pages | 合成データだけの静的デモ、スクリーンショット、README、GitHub Actions workflowを公開。公開URLとブラウザ動作を確認。 |
 
 ## 性能計測
 
@@ -39,21 +39,21 @@ SwiftShaderはソフトウェア描画で、500件の定常値中央値は18FPS�
 - Playwright通常テスト: 8件成功。100/500件の性能計測、検索・メディア・追加読込・購読操作・ドラッグ・タブ復帰・狭い画面を確認。実行環境にはChromiumの共有ライブラリがなかったため、必要な3パッケージを一時ディレクトリへ展開して実行。OSへのインストールはしていない。
 - Playwright Pagesデモテスト: 1件成功。合成データを表示し、/apiへ接続しないことを確認。
 - npm --prefix playground run build:demo: 成功。Pages用/b-feed/ base。
-- GitHub Actions workflow YAMLを構文解析し、buildのPages参照権限を`pages: read`に限定。GitHub上での実行は未確認。
+- GitHub Actions run [47955586374](https://github.com/oGkz99/b-feed/actions/runs/47955586374) のbuildとdeployが成功。初回deployは環境許可ブランチ不一致で失敗したため、default branch `master`だけを許可する設定に修正してdeploy jobを再実行。
 - .venv/bin/python -m pytest -q: 18件成功。Starlette TestClient互換性の非致命的警告が1件。
 - 購読APIを一時Miniflux 2.3.6 + PostgreSQLと合成RSSで統合確認。追加・停止・記事保持・再開を検証し、試験用DBを破棄。
 - 実Minifluxの購読と記事総数は試験前後で不変。購読名・件数は記録に残さない。data/の中身は読んでいない。
 - 実Minifluxから外部サイトへの接続はtimeout、ローカル試験RSSはMinifluxのSSRF保護に拒否された。実データや本番設定を変更せず、一時Minifluxで代替検証した。
 
-## 公開前レビュー
+## 公開監査
 
-- GitHubユーザーogkz99の公開リポジトリb-feedを作成し、Pagesのbuild_typeをworkflowに設定。初回pushとActions実行を確認中。公開URLは https://ogkz99.github.io/b-feed/。
+- GitHubユーザーogkz99の公開リポジトリb-feedを作成し、Pagesのbuild_typeをworkflowに設定。公開URL https://ogkz99.github.io/b-feed/ はHTTP 200。Playwrightからも合成64件の表示、メディア表示、/api未接続、ページエラー0件を確認。
 - 公開候補は59ファイル。 .env、data/、DB、node_modules、dist、テスト結果は含めない。デモは合成データとコード生成SVGのみ。
 - Git履歴と公開候補のテキストファイルを点検。秘密値のパターン候補はすべて.env.exampleの置換用文字列、またはアプリ・合成テスト内のトークン変数で、実鍵は確認されなかった。data/は検査のためにも読み込んでいない。
 - sources.tomlには公開サイトの既定情報源一覧がある。個人購読一覧や記事履歴ではない。
 - npm依存のライセンス表記はMIT 22、Apache-2.0 5、BSD-3-Clause 2、ISC 1。Pythonの直接依存もMIT/BSD/Apache系。npm依存のライセンス表記欠落なし。第三者の画像・フォント・音声は使っていない。
 - ルートにLICENSEはなく、プロジェクトコードの再利用許諾は指定していない。
-- GitHub CLIは認証済みで、ユーザーから公開許可を受領。公開候補の監査後にリポジトリを作成し、Pages SourceをGitHub Actionsに設定。push後にGitHub Actionsの完了と公開URLを確認する。
+- GitHub CLIは認証済み。ユーザーの公開許可後に公開候補をpushし、Pages SourceをGitHub Actionsに設定。公開後の直接確認を完了。
 
 ## 試用
 
