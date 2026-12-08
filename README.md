@@ -4,7 +4,7 @@ MinifluxにRSS/Atomの収集と保管を任せ、Three.jsの太陽系型画面�
 
 ## 公開デモ
 
-[B-feed GitHub Pagesデモ](https://ogkz99.github.io/b-feed/)（公開前。ユーザー確認後に公開します）
+[B-feed GitHub Pagesデモ](https://ogkz99.github.io/b-feed/)
 
 デモは合成サンプルだけを使い、Minifluxや個人データを必要としません。
 
