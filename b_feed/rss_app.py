@@ -68,7 +68,8 @@ def _map_entry(entry):
         "id": str(entry.get("id", "")),
         "title": entry.get("title") or "（無題）",
         "url": entry.get("url") or "",
-        "content": entry.get("content") or "",
+        # RSS本文はそのままブラウザーへ渡さない。画面は安全なテキスト要約と
+        # 明示的な外部リンクだけを使い、フィード由来HTMLの実行面を減らす。
         "summary": _plain_text(entry.get("content", ""))[:500],
         "publishedAt": entry.get("published_at") or entry.get("created_at") or "",
         "status": entry.get("status") or "unread",
@@ -94,6 +95,8 @@ def _public_feed(feed):
         "siteUrl": feed.get("site_url") or "",
         "disabled": bool(feed.get("disabled")),
         "category": {"id": int(category["id"]), "title": category.get("title", "")} if category.get("id") else None,
+        "parsingErrorCount": max(0, int(feed.get("parsing_error_count", 0) or 0)),
+        "lastChecked": feed.get("checked_at") or "",
     }
 
 
@@ -140,7 +143,8 @@ def create_rss_app(miniflux=None, data_root=None, static_dir=PLAYGROUND_DIST):
     data_root = Path(data_root or os.environ.get("BFEED_DATA_DIR", "data"))
     image_cache = ThumbnailCache(data_root / "thumbnail-cache")
     app = FastAPI(title="B-feed local API", docs_url=None, redoc_url=None, openapi_url=None)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
+    allowed_hosts = [host.strip() for host in os.environ.get("BFEED_ALLOWED_HOSTS", "127.0.0.1,localhost,testserver").split(",") if host.strip()]
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
 
     @app.get("/api/status")
     def status():
@@ -194,14 +198,43 @@ def create_rss_app(miniflux=None, data_root=None, static_dir=PLAYGROUND_DIST):
             updated = next(feed for feed in feeds if int(feed.get("id", 0)) == feed_id) | {"disabled": payload["disabled"]}
         return _public_feed(updated)
 
+    @app.put("/api/feeds/{feed_id}/category")
+    def set_feed_category(feed_id: int, payload: dict):
+        if feed_id < 1 or set(payload) != {"category_id"}:
+            raise HTTPException(400, "購読IDまたはチャンネルIDが不正です")
+        try:
+            category_id = int(payload["category_id"])
+        except (TypeError, ValueError):
+            raise HTTPException(400, "チャンネルIDが不正です") from None
+        if category_id < 1:
+            raise HTTPException(400, "チャンネルIDが不正です")
+        categories = client.request("GET", "categories") or []
+        if not any(int(category.get("id", 0)) == category_id for category in categories):
+            raise HTTPException(400, "チャンネルが見つかりません")
+        updated = client.request("PUT", f"feeds/{feed_id}", json={"category_id": category_id})
+        if not updated:
+            feeds = client.request("GET", "feeds") or []
+            current = next((feed for feed in feeds if int(feed.get("id", 0)) == feed_id), None)
+            if not current:
+                raise HTTPException(404, "フィードが見つかりません")
+            updated = current | {"category": next(category for category in categories if int(category["id"]) == category_id)}
+        return _public_feed(updated)
+
     @app.get("/api/entries")
-    def entries(category_id: int | None = None, search: str = "", offset: int = 0, limit: int = 80):
-        if offset < 0 or len(search) > 200:
+    def entries(category_id: int | None = None, feed_id: int | None = None, search: str = "", offset: int = 0, limit: int = 80, status: str = "all"):
+        if offset < 0 or len(search) > 200 or (feed_id is not None and feed_id < 1):
             raise HTTPException(400, "検索条件またはページ位置を確認してください")
+        if status not in {"all", "unread", "read", "starred"}:
+            raise HTTPException(400, "表示状態が不正です")
         limit = max(1, min(limit, 200))
-        params = {"status": ["read", "unread"], "order": "published_at", "direction": "desc", "offset": offset, "limit": limit}
+        params = {"status": ["read", "unread"] if status in {"all", "starred"} else status,
+                  "order": "published_at", "direction": "desc", "offset": offset, "limit": limit}
+        if status == "starred":
+            params["starred"] = "true"
         if category_id is not None:
             params["category_id"] = category_id
+        if feed_id is not None:
+            params["feed_id"] = feed_id
         if search.strip():
             params["search"] = search.strip()
         result = client.request("GET", "entries", params=params)
@@ -209,10 +242,14 @@ def create_rss_app(miniflux=None, data_root=None, static_dir=PLAYGROUND_DIST):
         return {"items": [_map_entry(entry) for entry in found], "total": result.get("total", len(found)), "offset": offset, "limit": limit, "hasMore": offset + len(found) < result.get("total", len(found))}
 
     @app.get("/api/random")
-    def random_entry(category_id: int | None = None, search: str = ""):
+    def random_entry(category_id: int | None = None, feed_id: int | None = None, search: str = "", status: str = "all"):
         if len(search) > 200:
             raise HTTPException(400, "検索語が長すぎます")
-        entry = client.random_entry(category_id, search.strip() or None)
+        if feed_id is not None and feed_id < 1:
+            raise HTTPException(400, "購読先の指定が不正です")
+        if status not in {"all", "unread", "read", "starred"}:
+            raise HTTPException(400, "表示状態が不正です")
+        entry = client.random_entry(category_id, search.strip() or None, status=status, feed_id=feed_id)
         if not entry:
             raise HTTPException(404, "このチャンネルに記事がありません")
         return _map_entry(entry)
@@ -222,6 +259,29 @@ def create_rss_app(miniflux=None, data_root=None, static_dir=PLAYGROUND_DIST):
         if entry_id < 1:
             raise HTTPException(400, "記事IDが不正です")
         client.request("PUT", "entries", json={"entry_ids": [entry_id], "status": "read"})
+        return {"ok": True}
+
+    @app.patch("/api/entries/{entry_id}")
+    def update_entry(entry_id: int, payload: dict):
+        if entry_id < 1 or not payload or set(payload) - {"status", "starred"}:
+            raise HTTPException(400, "記事IDまたは更新内容が不正です")
+        if "status" in payload and payload["status"] not in {"read", "unread"}:
+            raise HTTPException(400, "既読状態が不正です")
+        if "starred" in payload and not isinstance(payload["starred"], bool):
+            raise HTTPException(400, "お気に入り状態が不正です")
+        client.request("PUT", "entries", json={"entry_ids": [entry_id], **payload})
+        return {"ok": True}
+
+    @app.post("/api/refresh")
+    def refresh_feeds():
+        client.request("PUT", "feeds/refresh")
+        return {"ok": True}
+
+    @app.post("/api/feeds/{feed_id}/refresh")
+    def refresh_feed(feed_id: int):
+        if feed_id < 1:
+            raise HTTPException(400, "購読IDが不正です")
+        client.request("PUT", f"feeds/{feed_id}/refresh")
         return {"ok": True}
 
     @app.get("/api/entries/{entry_id}/thumbnail")
@@ -244,7 +304,9 @@ def create_rss_app(miniflux=None, data_root=None, static_dir=PLAYGROUND_DIST):
         url = normalized_url(str(payload.get("url", "")))
         if not url:
             raise HTTPException(400, "HTTP/HTTPSのURLを入力してください")
-        return client.request("POST", "discover", json={"url": url})
+        # Miniflux 2.3.x returns an array here. Keep the B-feed API shape
+        # explicit so the browser does not depend on Miniflux's raw response.
+        return {"feeds": client.request("POST", "discover", json={"url": url}) or []}
 
     @app.post("/api/discover/batch")
     def discover_batch(payload: dict):

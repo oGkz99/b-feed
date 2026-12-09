@@ -1,10 +1,87 @@
 # 開発状況
 
-## 現在のGoal
+## 今回の実装再開（2026-12-10）
+
+### 達成状況
+
+| 要件 | 状況 |
+| --- | --- |
+| 1. ドラッグ回転と姿勢分離 | 完了。合成シードのドラッグ前後で記事姿勢とカメラ固定を確認。 |
+| 2. ブラウザー全体の負荷 | 実装・合成計測を完了。30/15FPS上限、低負荷設定、非表示・非フォーカス停止、静止時停止、遅延画像取得とリソース再利用を確認。 |
+| 3. 選択表示 | 完了。複数選択、個別終了、hoverとの独立を確認。 |
+| 4. 詳細窓 | 完了。開閉83ms・5段階、狭い画面、メディアと記事表示を確認。 |
+| 5. マルチウィンドウ | 完了。3窓、配置、前面化、移動、個別終了、音声停止を確認。 |
+| 6. クリック判定 | 完了。投影外接矩形、重なり時の奥行き優先、ドラッグ誤クリック抑制、応答時間を検証。 |
+| 7. 個人用RSS運用 | ローカル運用完了。隔離したMinifluxで実RSSの購読から閲覧・既読・停止・再開まで検証。本番Compose更新とtailnet HTTPS応答も確認。GitHub Pagesの再デプロイと公開URL確認が残る。 |
+
+### 今回の実装・検証
+
+- 実RSS統合中にMiniflux 2.3.6の`POST /v1/discover`が配列を返すことを発見。B-feedの購読画面が`{feeds: [...]}`を期待していたため、API境界で正規化し、実応答形を使う回帰テストを追加した。
+- 購読先セレクターを追加し、記事一覧・検索・ランダム探索からMiniflux `feed_id` で絞れるようにした。無効化された購読先も取得済み記事の探索用に候補へ残す。APIと公開デモ双方の合成テストを追加した。
+- 隔離したMiniflux/PostgreSQLにNASA公開RSSを登録。10件取得し、カテゴリ設定、タイトル検索、記事を開いたときの既読化、購読停止・再開後の記事保持、OPML出力をPlaywrightで通し確認した。隔離DBと試験用APIキーは削除済み。個人購読は追加・変更していない。
+- 隔離DB/Minifluxの再起動前後でフィード1件、記事10件、既読2件が保持された。本番DBは読み取らず、Composeのサービス更新前に所有者のみ読めるバックアップを作成した。
+- B-feedコンテナを再ビルドし、Docker Composeの3サービスがhealthy、ローカルページ/APIおよび個人用HTTPS URLがHTTP 200であることを確認。個人用URLはこのGit管理文書と公開デモに記録しない。
+- `b-feed.service`はユーザーsystemdでenabled/active、`loginctl`のlingerはyes、Windowsログオン時のWSL起動ショートカットも存在する。ホスト/WSLの完全再起動後の実機確認は未実施。
+- 本番ビルドではテストハーネスを公開しないよう制限。音声・動画の自動読み込みは資格情報付きURLと明示的なlocalhost/private literal IPを拒否する。サーバー側サムネイル取得もDNS解決後に非公開IP・リダイレクトを拒否する。
+- `npm run typecheck`、通常ビルド、デモビルドに成功。通常Playwright 8件、次期改修回帰10件、Pagesデモ1件、Python 19件成功。Python側にStarlette/httpxの非致命的非推奨警告が1件ある。Viteの通常JS chunkは約670KB（gzip約166KB）で500KB警告が残る。
+
+### 性能・未確認事項
+
+- `playground/perf/accept.mjs`による同一合成条件3回計測は最新差分で合格。100件は30.2FPS、CPU増分354（改修前651比46%減）、初回操作可能1,154ms、クリックp95 6.5ms。500件は15.1FPS、CPU増分307（改修前855比64%減）、初回969ms、クリックp95 8.3ms。500件低負荷は9.9FPS。100/500件とも非表示時3回すべて描画0、別ウィンドウの軽量Canvas RAF p95中央値16.8ms。数値はSwiftShader環境の値。
+- 計測はPlaywright Chromium/SwiftShaderが中心。Windows RTX 5070のrendererは識別できたが、前面描画を成立させられず、物理GPU使用率・電力・OS全体の資源消費や別アプリ競合は未検証。Windows/WSL完全再起動も未実施。自動起動設定はsystemd user serviceがenabled/active、WindowsスタートアップとDocker Desktopの設定を確認済み。
+- Tailscale Serveはtailnet内HTTPSのみで、Funnelを使わない。tailnet共有時の端末限定ACLと完全再起動後のアクセスは人間が確認する項目としてREADMEに残した。
+- 最新の内部計測APIは専用Vite `perf` モードだけで公開し、通常の本番ビルドには含めない。公開デモは合成データのみで、個人データや個人URLを含めない。
+- GitHub Pagesは既存の合成デモだけを維持する。今回差分の公開監査後にpushし、Actionsのビルド・テスト・deployと公開URLを最終確認する。
+
+## 実装再開前の準備段階（2026-12-10、当時の記録）
+
+7項目は次期実装要件として `GOALS.md` に記録し、今回の依頼では機能本体の改修・デプロイを行わない。既存の作業差分を保ち、計測用フレーム時間統計、本文HTMLをAPI応答に含めない保護、再利用できる合成データのテストと性能基準を整えた。後続実装はこの文書と `docs/ARCHITECTURE.md` を引き継ぐ。
+
+### 当時の性能原因と実測
+
+Playwright Chromium、ANGLE/SwiftShader、1280×720、固定シード合成データ。改修前の基準はコミット `1a8a941` の保存値。3回計測中央値を比較した。
+
+| 件数 | 改修前 FPS / CPU増分 | 準備段階当時 FPS / CPU増分 | 当時のアプリフレーム間隔中央値 / p95 |
+| --- | --- | --- | --- |
+| 100 | 53.7 / 651%相当 | 30.2 / 386%相当（約41%減） | 33.3 / 66.7ms |
+| 500 | 45.5 / 855%相当 | 15.3 / 311%相当（約64%減） | 66.7 / 66.8ms |
+
+CPU増分はCDPが報告するChromium各プロセスのCPU時間差を計測秒で割った値で、複数コアの合算は100%を超える。`GPU`プロセスのCPU時間を含むが、物理GPU利用率・電力・VRAM量ではない。現行FPSの低下は描画上限（100件30FPS、500件15FPS）を意図的に設定した結果であり、描画を速くすること自体は目的にしない。
+
+低負荷モード（500件・10FPS・描画スケール0.35）は3回の中央値で10FPS、アプリフレーム間隔中央値66.7ms/p95 100ms。別ウィンドウの軽量RAF p95は中央値16.8ms（最大33.3ms）で、保存した500件の改修前表示値33.4ms以下。初回操作可能までの時間は100件中央値1,249ms（最大1,458ms）、500件中央値935ms（最大1,005ms）で、全測定が1.5秒基準を満たした。100件・500件とも非表示中は3回すべてアプリフレーム0、追加画像要求0、別ウィンドウp95の増分中央値0〜0.1ms。通常500件の別ウィンドウp95は中央値16.8msだが、旧基準も同じ別ウィンドウ測定ではなく、SwiftShader固有の変動があるため絶対的な他タブ改善とは断定しない。
+
+旧基準500件は約45.5FPSで継続描画し、合成環境のChromium全プロセスCPU増分が大きかった。6 draw calls、6 geometries、1 textureの状態は維持されており、描画呼び出し数が原因ではない。FPS上限は描画/シェーダー処理回数とそのCPU/GPUプロセス負荷を抑える根拠があり、0.35解像度はSwiftShaderでさらに負荷を下げる選択肢として計測した。ただしGPUタイマークエリによるシェーダー内訳は未取得のため、個別GLSL演算の寄与までは確定していない。
+
+画像は合成500件で最大4要求並列、読み込み完了まで3回中央値6.77秒。画像取得中も操作可能で、失敗時はプレースホルダーへ切り替える。クリック応答p95は500件で3回中央値8.1ms。再生成4回後も6 geometries/1 texture、JS heap約4.66〜4.70MBで安定。低負荷モードの別ウィンドウRAFは中央値16.8ms。Windowsの別アプリ/実GPU競合はSwiftShaderでは評価できない。
+
+Windows側の計測スクリプトからANGLEのNVIDIA GeForce RTX 5070 / Direct3D11 rendererは識別できたが、document.hasFocus=true/hidden=falseでもアプリFPSは0.5〜1、約2秒間のフレームサンプルは1件だった。前面描画を確認できないため、このFPS値は無効として捨てた。OS全体のCPU/GPU、物理VRAM、他アプリへの影響は未確認。`playground/perf/windows-gpu.cjs` で別プロファイルを使う測定手順をREADMEに記載した。計測専用Vivaldiと一時Playwright依存は終了・削除済み。
+
+### 検証環境
+
+- `npm run typecheck`、`npm run build`、`npm run build:demo`: 成功。Viteは通常約670KB（gzip約166KB）、デモ約671KB（gzip約167KB）のJS chunk警告を表示する。
+- Playwright通常: 8件成功。100/500描画・フレーム間隔・FPS・購読・検索・一覧表示・ドラッグ・タブ停止/復帰を確認。
+- Playwright次期改修回帰: 8件成功。姿勢分離、AABBクリック、3ウィンドウ、重なり順/移動/選択解除、音声停止、静止時と非フォーカス時の描画停止、XSS文字列をHTMLとして実行しないことを確認。
+- Playwright公開デモ: 1件成功。APIへ接続せず合成データだけを表示。
+- `.venv/bin/python -m pytest -q`: 18件成功。Starlette/httpxの非致命的な非推奨警告1件。
+- 性能計測3回の受け入れスクリプト: 初回表示1.5秒、アプリフレームp95 150ms、画像同時取得4件、クリックp95 25msなどを確認し成功。実行例は `node perf/accept.mjs perf/baseline.json <run-a.json> <run-b.json> <run-c.json>`。測定JSONはローカルの `/tmp` に置き、Gitへ含めていない。
+- RSS本文HTMLをAPI応答から除外する変更をソースに用意し、テキスト要約だけを返すテストを追加。サムネイルのprivate/loopback IP・不許可URL拒否のテストもある。Miniflux APIキーはサーバー側だけに保持し、フィード認証欄は応答から除外。この準備段階では本番イメージを再ビルド・適用していない。
+
+### 個人運用の調査・確認
+
+- Docker ComposeのB-feed、Miniflux、PostgreSQLはhealthy。ホストへのbindはB-feed `127.0.0.1:8765`、Miniflux `127.0.0.1:8081`、PostgreSQLはポート非公開。
+- MinifluxとDBを再起動し、B-feedのMiniflux API接続と既存記事総数が再起動前後で維持されたことを集計値だけで確認。記事タイトル、本文、購読一覧を作業記録に含めていない。
+- `scripts/backup-bfeed.sh` のDBアーカイブを作成し、権限600とPostgreSQLアーカイブ形式を確認。`pg_restore` の標準入力指定に不具合を見つけて修正し、隔離した合成PostgreSQLでdump→変更→restore→値復元を確認。本番DBへの復元は実施していない。
+- `systemd --user` の `b-feed.service` はenabled/active。WindowsスタートアップショートカットとDocker Desktopのサインイン時起動を確認。Windows/WSLの完全再起動テストは未実施。
+- Windows Tailscale Serveの `:8443` でHTTPS応答200を確認。tailnet限定で、Funnel/インターネット公開ではない。個人用URLはプライベート情報のためこのGit管理文書には保存せず、READMEの `tailscale serve status` で確認する。
+- RSS本文HTMLはブラウザーへ送らず、画面は要約をテキストとして表示。URL取得は公開HTTP(S)、非redirect、MIME/サイズ/timeoutを検証する。Miniflux APIに個人セッション認証はなく、アクセス境界はWindows Tailscale Serveとtailnet ACL。共有tailnetは本人端末に絞る必要がある。
+- 実際のMiniflux API接続は確認したが、個人購読へ変更を加える収集/既読/購読操作は行っていない。フィード追加・停止・再開等は合成テストデータで確認する。実RSSの新規登録・検索・既読操作を含むend-to-endは未確認。
+- GitHub Pagesの公開範囲を変更するpush/deployは今回行わない。現行の公開デモと個人用本番環境は分離したまま。
+
+## 前回Goalの完了履歴
 
 8項目の実装・ローカル検証を完了し、公開許可後にGitHub Pagesへ公開。Actionsと公開URLの動作を確認済み。
 
-## 達成状況
+### 達成状況
 
 | 要件 | 実装・確認 |
 | --- | --- |
@@ -17,7 +94,7 @@
 | 読込 | 32pxセルの24×24 atlas（576枠、最大表示500件）、最大6並列の遅延画像読込、失敗時のプレースホルダー、URL別Promiseキャッシュ。設定変更時の不要な画像再読込を抑制。 |
 | Pages | 合成データだけの静的デモ、スクリーンショット、README、GitHub Actions workflowを公開。公開URLとブラウザ動作を確認。 |
 
-## 性能計測
+### 前回の性能計測
 
 1280×720、Playwright Chromium ANGLE/SwiftShader、合成データで計測。改修後は性能テストを3回実行し、起動時間と起動直後・1秒待機後の各1.2秒計測の中央値を記録した。
 
@@ -32,7 +109,7 @@ SwiftShaderはソフトウェア描画で、500件の定常値中央値は18FPS�
 
 頂点シェーダーの三角関数をCPU側の行列更新へ移す試験は、500件の定常値が20FPSのままでScript CPU時間が増えたため不採用。pixel ratio上限を0.55にする試験も3回行い、500件の定常値中央値は21FPSで通常値とほぼ同じだった。画像がぼやけるため不採用とし、既定の0.85を維持した。
 
-## 検証とデータ保全
+### 前回の検証とデータ保全
 
 - npm --prefix playground run typecheck: 成功。
 - npm --prefix playground run build: 成功。JavaScript 656KB（gzip 162KB）。Viteの500KB chunk警告あり。
@@ -45,7 +122,7 @@ SwiftShaderはソフトウェア描画で、500件の定常値中央値は18FPS�
 - 実Minifluxの購読と記事総数は試験前後で不変。購読名・件数は記録に残さない。data/の中身は読んでいない。
 - 実Minifluxから外部サイトへの接続はtimeout、ローカル試験RSSはMinifluxのSSRF保護に拒否された。実データや本番設定を変更せず、一時Minifluxで代替検証した。
 
-## 公開監査
+### 前回の公開監査
 
 - GitHubユーザーogkz99の公開リポジトリb-feedを作成し、Pagesのbuild_typeをworkflowに設定。公開URL https://ogkz99.github.io/b-feed/ はHTTP 200。Playwrightからも合成64件の表示、メディア表示、/api未接続、ページエラー0件を確認。
 - 公開候補は59ファイル。 .env、data/、DB、node_modules、dist、テスト結果は含めない。デモは合成データとコード生成SVGのみ。
@@ -55,6 +132,6 @@ SwiftShaderはソフトウェア描画で、500件の定常値中央値は18FPS�
 - ルートにLICENSEはなく、プロジェクトコードの再利用許諾は指定していない。
 - GitHub CLIは認証済み。ユーザーの公開許可後に公開候補をpushし、Pages SourceをGitHub Actionsに設定。公開後の直接確認を完了。
 
-## 試用
+### 前回の試用
 
 http://localhost:5173 で開発画面を試用可能。Vite、B-feed API (http://localhost:8765)、Miniflux (http://localhost:8081)は稼働中。Windows側ブラウザと実GPUでの最終確認は未実施。

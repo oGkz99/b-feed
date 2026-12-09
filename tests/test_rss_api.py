@@ -34,10 +34,11 @@ def test_miniflux_random_selects_across_read_and_unread_entries():
         return httpx.Response(200, json=make_entry(12))
 
     client = MinifluxClient("http://miniflux.test", "secret", transport=httpx.MockTransport(respond))
-    entry = client.random_entry(category_id=3, choose=lambda total: total - 1)
+    entry = client.random_entry(category_id=3, feed_id=17, choose=lambda total: total - 1)
     assert entry["id"] == 12
     assert len(requests) == 3
     assert requests[0].url.params.get("category_id") == "3"
+    assert requests[0].url.params.get("feed_id") == "17"
 
 
 def test_miniflux_missing_credentials_and_connection_errors_are_localized():
@@ -60,14 +61,52 @@ def test_random_search_returns_empty_for_channel_without_entries():
     assert client.random_entry(category_id=42) is None
 
 
+def test_feed_filter_is_applied_to_article_and_random_queries():
+    class FakeMiniflux:
+        def __init__(self):
+            self.calls = []
+            self.random_call = None
+
+        def request(self, method, path, **kwargs):
+            self.calls.append((method, path, kwargs))
+            if path == "entries":
+                return {"entries": [make_entry()], "total": 1}
+            raise AssertionError(f"Unexpected request: {method} {path}")
+
+        def random_entry(self, category_id=None, search=None, status="all", feed_id=None):
+            self.random_call = {"category_id": category_id, "search": search, "status": status, "feed_id": feed_id}
+            return make_entry()
+
+    async def exercise():
+        client = FakeMiniflux()
+        transport = async_httpx.ASGITransport(app=create_rss_app(miniflux=client))
+        async with async_httpx.AsyncClient(transport=transport, base_url="http://testserver") as browser:
+            page = await browser.get("/api/entries", params={"feed_id": 17, "category_id": 3, "search": "archive", "status": "unread"})
+            assert page.status_code == 200 and len(page.json()["items"]) == 1
+            params = client.calls[0][2]["params"]
+            assert params["feed_id"] == 17 and params["category_id"] == 3
+            assert params["search"] == "archive" and params["status"] == "unread"
+            random = await browser.get("/api/random", params={"feed_id": 17, "category_id": 3, "search": "archive", "status": "unread"})
+            assert random.status_code == 200
+            assert client.random_call == {"category_id": 3, "search": "archive", "status": "unread", "feed_id": 17}
+            assert (await browser.get("/api/entries", params={"feed_id": 0})).status_code == 400
+            assert (await browser.get("/api/random", params={"feed_id": 0})).status_code == 400
+
+    asyncio.run(exercise())
+
+
 def test_entry_mapping_detects_media_and_keeps_channel_data():
     assert _map_entry(make_entry(kind="VIDEO"))["kind"] == "VIDEO"
     assert _map_entry(make_entry(kind="AUDIO"))["kind"] == "AUDIO"
     assert _map_entry(make_entry(kind="IMAGE"))["kind"] == "IMAGE"
-    article = _map_entry(make_entry())
+    unsafe = make_entry()
+    unsafe["content"] = '<p>説明</p><svg onload="alert(1)">画像</svg><script>alert(2)</script>'
+    article = _map_entry(unsafe)
     assert article["kind"] == "ARTICLE"
     assert article["channelTitle"] == "美術"
     assert article["thumbnail"] == "/api/entries/7/thumbnail"
+    assert "content" not in article
+    assert article["summary"] == "説明 画像 alert(2)"
 
 
 def test_discord_analysis_is_local_and_returns_ranked_source_candidates():
@@ -103,21 +142,30 @@ def test_subscription_api_sanitizes_feed_credentials_and_stops_without_deleting_
             self.feeds = [{
                 "id": 17, "title": "テスト購読", "feed_url": "https://example.org/feed.xml", "site_url": "https://example.org/",
                 "disabled": False, "category": {"id": 2, "title": "美術"}, "username": "private-user", "password": "private-password",
-                "unread_entry_count": 8,
+            "unread_entry_count": 8, "parsing_error_count": 0, "checked_at": "2026-12-01T00:00:00Z",
             }]
 
         def request(self, method, path, **kwargs):
             self.calls.append((method, path, kwargs))
+            if method == "GET" and path == "categories":
+                return [{"id": 2, "title": "美術"}, {"id": 4, "title": "技術"}]
             if method == "GET" and path == "feeds":
                 return self.feeds
             if method == "POST" and path == "feeds":
                 created = {"id": 18, "title": "追加フィード", "feed_url": kwargs["json"]["feed_url"], "site_url": "https://new.example.org/", "disabled": False, "category": None}
                 self.feeds.append(created)
                 return created
+            if method == "POST" and path == "discover":
+                # Miniflux 2.3.x returns the candidates as a bare JSON array.
+                return [{"url": "https://example.org/feed.xml", "title": "検出フィード"}]
             if method == "PUT" and path.startswith("feeds/"):
                 feed_id = int(path.split("/")[1])
                 feed = next(feed for feed in self.feeds if feed["id"] == feed_id)
-                feed["disabled"] = kwargs["json"]["disabled"]
+                if "disabled" in kwargs["json"]:
+                    feed["disabled"] = kwargs["json"]["disabled"]
+                    return feed
+                category = next(category for category in [{"id": 2, "title": "美術"}, {"id": 4, "title": "技術"}] if category["id"] == kwargs["json"]["category_id"])
+                feed["category"] = category
                 return feed
             raise AssertionError(f"Unexpected Miniflux request: {method} {path}")
 
@@ -126,12 +174,18 @@ def test_subscription_api_sanitizes_feed_credentials_and_stops_without_deleting_
         transport = async_httpx.ASGITransport(app=create_rss_app(miniflux=client))
         async with async_httpx.AsyncClient(transport=transport, base_url="http://testserver") as browser:
             feeds = (await browser.get("/api/feeds")).json()
-            assert feeds[0] == {"id": 17, "title": "テスト購読", "feedUrl": "https://example.org/feed.xml", "siteUrl": "https://example.org/", "disabled": False, "category": {"id": 2, "title": "美術"}}
+            assert feeds[0] == {"id": 17, "title": "テスト購読", "feedUrl": "https://example.org/feed.xml", "siteUrl": "https://example.org/", "disabled": False, "category": {"id": 2, "title": "美術"}, "parsingErrorCount": 0, "lastChecked": "2026-12-01T00:00:00Z"}
             assert "password" not in str(feeds) and "username" not in str(feeds)
             added = await browser.post("/api/feeds", json={"url": "https://new.example.org/rss", "category_id": None})
             assert added.status_code == 200 and added.json()["id"] == 18
+            discovered = await browser.post("/api/discover", json={"url": "https://example.org/"})
+            assert discovered.status_code == 200
+            assert discovered.json() == {"feeds": [{"url": "https://example.org/feed.xml", "title": "検出フィード"}]}
             stopped = await browser.put("/api/feeds/17/disabled", json={"disabled": True})
             assert stopped.status_code == 200 and stopped.json()["disabled"] is True
+            categorized = await browser.put("/api/feeds/17/category", json={"category_id": 4})
+            assert categorized.status_code == 200 and categorized.json()["category"] == {"id": 4, "title": "技術"}
+            assert (await browser.put("/api/feeds/17/category", json={"category_id": 999})).status_code == 400
             assert client.feeds[0]["unread_entry_count"] == 8
             assert all(method != "DELETE" for method, _, _ in client.calls)
             assert (await browser.post("/api/feeds", json={"url": "not-a-url"})).status_code == 400

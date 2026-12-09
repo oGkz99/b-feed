@@ -17,7 +17,8 @@ test('PagesデモはAPIなしで合成コンテンツを探索できる', async 
   await page.screenshot({ path: '../docs/images/b-feed-demo.png' });
   await expect(page.locator('#open-subscriptions')).toBeHidden();
   await page.evaluate(() => window.__BFEED__!.openMedia(1));
-  await expect(page.locator('#player')).toBeVisible();
-  await expect(page.locator('#player-title')).toHaveText('壊れた風景');
+  const player = page.locator('.player[data-entry-id="2"]');
+  await expect(player).toBeVisible();
+  await expect(player.getByRole('heading')).toHaveText('壊れた風景');
   expect(apiRequests).toEqual([]); expect(errors).toEqual([]);
 });

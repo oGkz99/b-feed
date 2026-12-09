@@ -71,7 +71,8 @@ def main():
         from b_feed.rss_app import create_rss_app
 
         uvicorn.run(
-            create_rss_app(data_root=Path(os.environ.get("BFEED_DATA_DIR", args.data_dir))), host="127.0.0.1",
+            create_rss_app(data_root=Path(os.environ.get("BFEED_DATA_DIR", args.data_dir))),
+            host=os.environ.get("BFEED_HOST", "127.0.0.1"),
             port=args.port or int(os.environ.get("BFEED_PORT", "8765")), access_log=False,
         )
         return 0

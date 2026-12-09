@@ -34,15 +34,19 @@
         </button>
         <button id="load-more" class="load-more">さらに読み込む ↓</button>
         <div class="bottom-bar">
+          <div class="reader-tools" aria-label="記事表示設定">
+            <select id="entry-status" aria-label="記事の状態"><option value="unread">未読</option><option value="read">既読・履歴</option><option value="starred">お気に入り</option><option value="all">すべて</option></select>
+            <select id="feed-filter" aria-label="購読先"><option value="">すべての購読先</option></select>
+            <select id="media-filter" aria-label="メディア種別"><option value="ALL">全メディア</option><option value="VIDEO">映像</option><option value="AUDIO">音楽</option><option value="IMAGE">画像</option><option value="ARTICLE">記事</option></select>
+            <button id="view-toggle" type="button">一覧表示</button>
+            <button id="refresh-feeds" type="button">購読先を更新</button>
+          </div>
           <span>気になったものに、まず触れてみる。 横ドラッグで宇宙を回転。</span>
           <span id="perf">FPS -- · WEBGL</span>
         </div>
+        <section id="entries-list" aria-label="記事一覧" hidden></section>
       </main>
-      <aside id="player" class="player" aria-label="作品を開く" hidden>
-        <button id="close-player" class="close-button" aria-label="閉じる">×</button>
-        <div class="player-heading"><span id="player-kind">ARTICLE</span><h2 id="player-title"></h2><small id="player-source"></small></div>
-        <div id="player-content" class="player-content"></div>
-      </aside>
+      <div id="detail-windows" aria-label="開いている作品"></div>
       <section id="discovery" class="discovery" aria-label="購読先を発掘" hidden>
         <div class="discovery-head"><div><small>B-FEED SOURCE LAB</small><h2>購読先を発掘</h2></div><button id="close-discovery" class="close-button" aria-label="閉じる">×</button></div>
         <p>Discord JSONやURLから候補を集め、Minifluxで検証してから登録します。JSONはこのPCのB-feedだけで処理します。</p>
@@ -56,7 +60,7 @@
       </section>
       <section id="subscriptions" class="subscriptions" aria-label="RSS購読管理" hidden>
         <div class="discovery-head"><div><small>B-FEED SUBSCRIPTIONS</small><h2>RSS購読管理</h2></div><button id="close-subscriptions" class="close-button" aria-label="閉じる">×</button></div>
-        <form id="subscription-form" class="subscription-form"><label for="subscription-url">フィードURLから追加</label><div><input id="subscription-url" type="url" placeholder="https://example.org/feed.xml" required /><button class="action-button primary" type="submit">購読する ＋</button></div><label for="subscription-category">チャンネル</label><select id="subscription-category"><option value="">チャンネルなし</option></select></form>
+        <form id="subscription-form" class="subscription-form"><label for="subscription-url">WebサイトまたはフィードURLから追加</label><div><input id="subscription-url" type="url" placeholder="https://example.org/" required /><button class="action-button primary" type="submit">自動検出して購読 ＋</button></div><label for="subscription-candidate">検出したフィード</label><select id="subscription-candidate" hidden></select><label for="subscription-category">チャンネル</label><select id="subscription-category"><option value="">チャンネルなし</option></select></form>
         <p class="subscription-note">停止するとMinifluxの巡回を止めます。取得済みの記事と閲覧状態は保持され、いつでも再開できます。</p>
         <div id="subscription-status" role="status"></div><div id="subscription-list" class="subscription-list"></div>
       </section>

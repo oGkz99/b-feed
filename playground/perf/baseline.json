@@ -1,0 +1,303 @@
+{
+  "commit": "1a8a94133e20f8b221972ea8033f4719645a5280",
+  "chromium": "159.0.8154.6",
+  "platform": "linux x64",
+  "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+  "viewport": [
+    1280,
+    720
+  ],
+  "rows": [
+    {
+      "label": "blank",
+      "count": 100,
+      "probeFrames": 117,
+      "probeP95ms": 16.8,
+      "visible": true,
+      "appFrames": 0,
+      "rectReads": 0,
+      "seconds": 2.06,
+      "cpu": {
+        "browser": 4,
+        "renderer": 12,
+        "GPU": 160,
+        "network.mojom.NetworkService": 0,
+        "storage.mojom.StorageService": 0,
+        "audio.mojom.AudioService": 0,
+        "video_capture.mojom.VideoCaptureService": 0
+      },
+      "heapMB": 1.3,
+      "imageRequests": 0
+    },
+    {
+      "label": "hidden",
+      "count": 100,
+      "probeFrames": 108,
+      "probeP95ms": 16.7,
+      "visible": false,
+      "appFrames": 0,
+      "rectReads": 0,
+      "seconds": 1.99,
+      "cpu": {
+        "browser": 3,
+        "renderer": 8,
+        "GPU": 165,
+        "network.mojom.NetworkService": 0,
+        "storage.mojom.StorageService": 0,
+        "audio.mojom.AudioService": 0
+      },
+      "heapMB": 6.1,
+      "gpu": {
+        "geometries": 6,
+        "textures": 1
+      },
+      "drawCalls": 6,
+      "imageRequests": 0
+    },
+    {
+      "label": "visible",
+      "count": 100,
+      "probeFrames": 109,
+      "probeP95ms": 33.3,
+      "visible": true,
+      "appFrames": 108,
+      "rectReads": 0,
+      "seconds": 2.01,
+      "cpu": {
+        "browser": 0,
+        "renderer": 19,
+        "GPU": 808,
+        "network.mojom.NetworkService": 0,
+        "storage.mojom.StorageService": 0,
+        "audio.mojom.AudioService": 0
+      },
+      "heapMB": 4.5,
+      "gpu": {
+        "geometries": 6,
+        "textures": 1
+      },
+      "drawCalls": 6,
+      "imageRequests": 0,
+      "completedImages": 1,
+      "requestsAtResume": 1
+    },
+    {
+      "label": "trial30",
+      "count": 100,
+      "probeFrames": 119,
+      "probeP95ms": 16.8,
+      "visible": true,
+      "appFrames": 61,
+      "rectReads": 0,
+      "seconds": 2,
+      "cpu": {
+        "browser": 0,
+        "renderer": 15,
+        "GPU": 485,
+        "network.mojom.NetworkService": 0,
+        "storage.mojom.StorageService": 0,
+        "audio.mojom.AudioService": 0
+      },
+      "heapMB": 4.9,
+      "gpu": {
+        "geometries": 6,
+        "textures": 1
+      },
+      "drawCalls": 6,
+      "imageRequests": 0
+    },
+    {
+      "label": "hover",
+      "count": 100,
+      "probeFrames": 115,
+      "probeP95ms": 16.8,
+      "visible": true,
+      "appFrames": 117,
+      "rectReads": 6200,
+      "seconds": 2.01,
+      "cpu": {
+        "browser": 0,
+        "renderer": 20,
+        "GPU": 841,
+        "network.mojom.NetworkService": 0,
+        "storage.mojom.StorageService": 0,
+        "audio.mojom.AudioService": 0
+      },
+      "heapMB": 4.8,
+      "gpu": {
+        "geometries": 6,
+        "textures": 1
+      },
+      "drawCalls": 6,
+      "imageRequests": 0
+    },
+    {
+      "label": "blank",
+      "count": 500,
+      "probeFrames": 120,
+      "probeP95ms": 16.8,
+      "visible": true,
+      "appFrames": 0,
+      "rectReads": 0,
+      "seconds": 2,
+      "cpu": {
+        "browser": 1,
+        "renderer": 8,
+        "GPU": 130,
+        "network.mojom.NetworkService": 0,
+        "storage.mojom.StorageService": 0,
+        "audio.mojom.AudioService": 0
+      },
+      "heapMB": 0.9,
+      "imageRequests": 0
+    },
+    {
+      "label": "hidden",
+      "count": 500,
+      "probeFrames": 120,
+      "probeP95ms": 16.7,
+      "visible": false,
+      "appFrames": 0,
+      "rectReads": 0,
+      "seconds": 1.99,
+      "cpu": {
+        "browser": 1,
+        "renderer": 7,
+        "GPU": 148,
+        "network.mojom.NetworkService": 0,
+        "storage.mojom.StorageService": 0,
+        "audio.mojom.AudioService": 0
+      },
+      "heapMB": 5.8,
+      "gpu": {
+        "geometries": 6,
+        "textures": 1
+      },
+      "drawCalls": 6,
+      "imageRequests": 0
+    },
+    {
+      "label": "visible",
+      "count": 500,
+      "probeFrames": 94,
+      "probeP95ms": 33.4,
+      "visible": true,
+      "appFrames": 92,
+      "rectReads": 0,
+      "seconds": 2.02,
+      "cpu": {
+        "browser": 4,
+        "renderer": 12,
+        "GPU": 978,
+        "network.mojom.NetworkService": 0,
+        "storage.mojom.StorageService": 0,
+        "audio.mojom.AudioService": 0
+      },
+      "heapMB": 6.1,
+      "gpu": {
+        "geometries": 6,
+        "textures": 1
+      },
+      "drawCalls": 6,
+      "imageRequests": 0,
+      "completedImages": 1,
+      "requestsAtResume": 13
+    },
+    {
+      "label": "trial30",
+      "count": 500,
+      "probeFrames": 113,
+      "probeP95ms": 33.3,
+      "visible": true,
+      "appFrames": 60,
+      "rectReads": 0,
+      "seconds": 2.02,
+      "cpu": {
+        "browser": 0,
+        "renderer": 11,
+        "GPU": 719,
+        "network.mojom.NetworkService": 0,
+        "storage.mojom.StorageService": 0,
+        "audio.mojom.AudioService": 0
+      },
+      "heapMB": 6.6,
+      "gpu": {
+        "geometries": 6,
+        "textures": 1
+      },
+      "drawCalls": 6,
+      "imageRequests": 0
+    },
+    {
+      "label": "hover",
+      "count": 500,
+      "probeFrames": 99,
+      "probeP95ms": 33.4,
+      "visible": true,
+      "appFrames": 101,
+      "rectReads": 30500,
+      "seconds": 2.03,
+      "cpu": {
+        "browser": 0,
+        "renderer": 20,
+        "GPU": 995,
+        "network.mojom.NetworkService": 0,
+        "storage.mojom.StorageService": 0,
+        "audio.mojom.AudioService": 0
+      },
+      "heapMB": 5.2,
+      "gpu": {
+        "geometries": 6,
+        "textures": 1
+      },
+      "drawCalls": 6,
+      "imageRequests": 0
+    }
+  ],
+  "interactions": [
+    {
+      "count": 100,
+      "opened": 20,
+      "clickHandlerP95ms": 4.800000011920929
+    },
+    {
+      "count": 500,
+      "opened": 20,
+      "clickHandlerP95ms": 6.399999976158142
+    }
+  ],
+  "resourceCycles": [
+    {
+      "gpu": {
+        "geometries": 6,
+        "textures": 1
+      },
+      "heapBytes": 4402496
+    },
+    {
+      "gpu": {
+        "geometries": 6,
+        "textures": 1
+      },
+      "heapBytes": 4437032
+    },
+    {
+      "gpu": {
+        "geometries": 6,
+        "textures": 1
+      },
+      "heapBytes": 4484272
+    },
+    {
+      "gpu": {
+        "geometries": 6,
+        "textures": 1
+      },
+      "heapBytes": 4492756
+    }
+  ],
+  "detachedImages": {
+    "lazy": false,
+    "eager": true
+  }
+}

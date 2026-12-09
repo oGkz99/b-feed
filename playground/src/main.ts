@@ -1,20 +1,22 @@
 import * as THREE from 'three';
 import { Pane } from 'tweakpane';
-import { addFeed, api, getRandom, jsonPost, listEntries, listFeeds, setFeedDisabled, type Channel, type EntryPage, type FeedItem, type FeedSubscription, type MediaKind } from './api';
+import { addFeed, api, getRandom, jsonPost, listEntries, listFeeds, refreshFeed, refreshFeeds, setFeedCategory, setFeedDisabled, updateEntry, type Channel, type EntryPage, type EntryStatus, type FeedItem, type FeedSubscription, type MediaKind } from './api';
 import './style.css';
 
 type Settings = {
   count: number; orbitCount: number; radius: number; spread: number; speed: number;
   float: number; tilt: number; cardSize: number; seed: number; orbitColor: string;
   mouseTilt: number; shaderStrength: number; cameraDistance: number; background: string;
+  fpsCap: 10 | 15 | 30 | 60; renderScale: number;
 };
 type Orbiter = FeedItem & { color: string; phase: number; orbit: number; height: number; drift: number; spin: number };
-export type Harness = { settings: Settings; getItems: () => Orbiter[]; setCount: (count: number) => Promise<void>; openMedia: (index: number) => void; getDrawCalls: () => number; getFrameCount: () => number; getRendererMemory: () => { geometries: number; textures: number }; getOrbitState: () => { x: number; y: number; cameraX: number; cameraY: number; cameraZ: number }; getItemScreenPoint: (index: number) => { x: number; y: number } | null };
+export type Harness = { settings: Settings; getItems: () => Orbiter[]; setCount: (count: number) => Promise<void>; openMedia: (index: number) => void; closeMedia: (id: string) => void; getWindowIds: () => string[]; getSelectedIds: () => string[]; getSelectionFlag: (index: number) => number; getViewMode: () => 'orbit' | 'list'; getCardWorldQuaternion: (index: number) => number[] | null; getItemBounds: (index: number) => { left: number; right: number; top: number; bottom: number } | null; getDrawCalls: () => number; getFrameCount: () => number; getFrameStats: () => { samples: number; medianMs: number; p95Ms: number }; getRendererMemory: () => { geometries: number; textures: number }; getOrbitState: () => { x: number; y: number; cameraX: number; cameraY: number; cameraZ: number }; getItemScreenPoint: (index: number) => { x: number; y: number } | null };
 
 declare global { interface Window { __BFEED__?: Harness } }
 
-const defaults: Settings = { count: 100, orbitCount: 5, radius: 5.4, spread: 1.9, speed: .22, float: .36, tilt: .22, cardSize: .78, seed: 7319, orbitColor: '#a0b4ff', mouseTilt: .18, shaderStrength: .45, cameraDistance: 24.2, background: '#080d20' };
+const defaults: Settings = { count: 100, orbitCount: 5, radius: 5.4, spread: 1.9, speed: .22, float: .36, tilt: .22, cardSize: .78, seed: 7319, orbitColor: '#a0b4ff', mouseTilt: .18, shaderStrength: .45, cameraDistance: 24.2, background: '#080d20', fpsCap: 30, renderScale: .75 };
 const demoMode = import.meta.env.MODE === 'demo';
+const perfMode = import.meta.env.MODE === 'perf';
 const settings = { ...defaults };
 const colors = ['#f7a75b', '#a5d6cb', '#db89ae', '#8aa6ff', '#dfd170', '#c2a5ec', '#ef785f', '#75b9e1', '#c8d277', '#edc9a8'];
 const atlasGrid = 24;
@@ -35,11 +37,31 @@ const atlasCanvas = document.createElement('canvas'); atlasCanvas.width = atlasG
 const atlasContext = atlasCanvas.getContext('2d')!;
 const atlas = new THREE.CanvasTexture(atlasCanvas); atlas.colorSpace = THREE.SRGBColorSpace; atlas.generateMipmaps = false; atlas.minFilter = THREE.LinearFilter;
 let mesh!: THREE.InstancedMesh; let items: Orbiter[] = []; let rings: THREE.LineLoop[] = []; let channels: Channel[] = [];
-const thumbnailImages = new Map<string, Promise<HTMLImageElement | null>>();
+type Thumbnail = CanvasImageSource & { width: number; height: number; close?: () => void };
+type ThumbnailCacheEntry = { promise: Promise<Thumbnail | null>; image: Thumbnail | null; users: number; evicted: boolean; disposed: boolean };
+const thumbnailImages = new Map<string, ThumbnailCacheEntry>();
+const thumbnailControllers = new Set<AbortController>();
+const abortedThumbnailUrls = new Set<string>();
+const visibilityWaiters: (() => void)[] = [];
+const selectedIds = new Set<string>();
+const itemIndices = new Map<string, number>();
+const detailWindows = new Map<string, HTMLElement>();
+const closeTimers = new Map<string, number>();
+let nextWindowZ = 30;
 let hovered = -1; let focusIndex = -1; let mouseX = 0; let targetX = 0; let fpsCount = 0; let fpsTime = performance.now();
+let thumbnailLoadJobs = 0;
 let offset = 0; let hasMore = false; let totalItems = 0; let loading = false; let dragAngle = 0; let dragVelocity = 0; let pointerX = 0; let pointerTime = 0; let dragMoved = false; let dragging = false;
-let rafId = 0; let pendingHover: PointerEvent | null = null; let framesRendered = 0;
+let rafId = 0; let pendingHover = false; let pointerOverScene = false; let hoverX = 0; let hoverY = 0; let lastHoverTime = 0; let lastRenderTime = 0; let framesRendered = 0;
+const frameIntervalSamples = new Float32Array(120); let frameIntervalCount = 0; let frameIntervalCursor = 0;
 let activeCategory: number | null = null; let currentSearch = ''; let tileRequestId = 0; let lastLoadMore = -Infinity;
+const storedFeedId = Number(localStorage.getItem('bfeed-feed-id'));
+let activeFeedId: number | null = Number.isInteger(storedFeedId) && storedFeedId > 0 ? storedFeedId : null;
+const storedEntryStatus = localStorage.getItem('bfeed-entry-status');
+let activeEntryStatus: EntryStatus = storedEntryStatus && ['all', 'unread', 'read', 'starred'].includes(storedEntryStatus) ? storedEntryStatus as EntryStatus : 'unread';
+const storedMediaKind = localStorage.getItem('bfeed-media-kind');
+let activeMediaKind: 'ALL' | MediaKind = storedMediaKind && ['ALL', 'VIDEO', 'AUDIO', 'IMAGE', 'ARTICLE'].includes(storedMediaKind) ? storedMediaKind as 'ALL' | MediaKind : 'ALL';
+let viewMode: 'orbit' | 'list' = localStorage.getItem('bfeed-view-mode') === 'list' ? 'list' : 'orbit';
+let canvasBounds = new DOMRect(0, 0, 0, 0);
 
 function randomGenerator(seed: number) {
   let state = seed >>> 0;
@@ -68,10 +90,10 @@ function resetAtlas(list: Orbiter[], startIndex = 0) {
   atlas.needsUpdate = true;
 }
 
-function setTileImage(image: HTMLImageElement, index: number) {
+function setTileImage(image: Thumbnail, index: number) {
   const x = index % atlasGrid * atlasCell; const y = Math.floor(index / atlasGrid) * atlasCell;
-  const ratio = Math.max(atlasCell / image.naturalWidth, atlasCell / image.naturalHeight);
-  const width = image.naturalWidth * ratio; const height = image.naturalHeight * ratio;
+  const ratio = Math.max(atlasCell / image.width, atlasCell / image.height);
+  const width = image.width * ratio; const height = image.height * ratio;
   atlasContext.save(); atlasContext.beginPath(); atlasContext.rect(x, y, atlasCell, atlasCell); atlasContext.clip();
   atlasContext.drawImage(image, x + (atlasCell - width) / 2, y + (atlasCell - height) / 2, width, height);
   atlasContext.restore(); atlasContext.strokeStyle = '#ffffff55'; atlasContext.lineWidth = 1; atlasContext.strokeRect(x + .5, y + .5, atlasCell - 1, atlasCell - 1);
@@ -80,29 +102,62 @@ function setTileImage(image: HTMLImageElement, index: number) {
 async function loadTileImages(startIndex = 0) {
   const requestId = ++tileRequestId;
   const visible = items.slice(startIndex, Math.min(settings.count, atlasLimit));
-  let cursor = 0; let completed = 0;
-  const updateEvery = Math.max(24, Math.ceil(visible.length / 16));
-  await Promise.all(Array.from({ length: Math.min(6, visible.length) }, async () => {
-    while (cursor < visible.length) {
-      const visibleIndex = cursor++; const index = startIndex + visibleIndex; const item = visible[visibleIndex];
+  const pending = visible.map((_, index) => index); let completed = 0;
+  const updateEvery = Math.max(64, Math.ceil(visible.length / 4));
+  thumbnailLoadJobs++;
+  try {
+  await Promise.all(Array.from({ length: Math.min(3, visible.length) }, async () => {
+    while (pending.length) {
+      if (document.hidden) await new Promise<void>((resolve) => visibilityWaiters.push(resolve));
+      if (requestId !== tileRequestId) return;
+      const visibleIndex = pending.shift()!; const index = startIndex + visibleIndex; const item = visible[visibleIndex];
       if (!item.thumbnail) continue;
-      const image = await loadThumbnail(item.thumbnail!);
-      if (image && requestId === tileRequestId && items[index]?.id === item.id) setTileImage(image, index);
-      if (requestId === tileRequestId && ++completed % updateEvery === 0) atlas.needsUpdate = true;
+      const loaded = loadThumbnail(item.thumbnail);
+      try {
+        const image = await loaded.promise;
+        if (abortedThumbnailUrls.delete(item.thumbnail)) { thumbnailImages.delete(item.thumbnail); pending.push(visibleIndex); continue; }
+        if (!image && document.hidden) { thumbnailImages.delete(item.thumbnail); pending.push(visibleIndex); continue; }
+        if (image && requestId === tileRequestId && items[index]?.id === item.id) setTileImage(image, index);
+        if (requestId === tileRequestId && ++completed % updateEvery === 0) atlas.needsUpdate = true;
+      } finally { loaded.release(); }
     }
   }));
   if (requestId === tileRequestId) atlas.needsUpdate = true;
+  } finally { thumbnailLoadJobs--; }
 }
 
-function loadThumbnail(url: string): Promise<HTMLImageElement | null> {
-  const cached = thumbnailImages.get(url); if (cached) return cached;
-  const imagePromise = new Promise<HTMLImageElement | null>((resolve) => {
-    const image = new Image(); image.decoding = 'async'; image.loading = 'lazy';
-    image.onload = () => resolve(image); image.onerror = () => resolve(null); image.src = url;
-  });
-  thumbnailImages.set(url, imagePromise);
-  if (thumbnailImages.size > 1024) thumbnailImages.delete(thumbnailImages.keys().next().value!);
-  return imagePromise;
+function disposeThumbnailEntry(entry: ThumbnailCacheEntry) {
+  if (entry.evicted && entry.users === 0 && entry.image && !entry.disposed) { entry.image.close?.(); entry.disposed = true; }
+}
+
+function loadThumbnail(url: string) {
+  let entry = thumbnailImages.get(url);
+  if (entry) { thumbnailImages.delete(url); thumbnailImages.set(url, entry); }
+  else {
+    const controller = new AbortController(); thumbnailControllers.add(controller);
+    const promise = fetch(url, { credentials: 'same-origin', signal: controller.signal })
+      .then(async (response): Promise<Thumbnail | null> => {
+        if (!response.ok || !(response.headers.get('content-type') || '').toLowerCase().startsWith('image/')) return null;
+        const blob = await response.blob();
+        if (!blob.size || blob.size > 3_000_000) return null;
+        if (typeof createImageBitmap === 'function') return await createImageBitmap(blob, { resizeWidth: atlasCell, resizeHeight: atlasCell, resizeQuality: 'low' });
+        const image = new Image(); image.decoding = 'async'; image.src = URL.createObjectURL(blob);
+        await image.decode(); URL.revokeObjectURL(image.src); return image;
+      })
+      .catch(() => { if (controller.signal.aborted) abortedThumbnailUrls.add(url); return null; })
+      .finally(() => thumbnailControllers.delete(controller));
+    entry = { promise, image: null, users: 0, evicted: false, disposed: false };
+    void promise.then((image) => { entry!.image = image; disposeThumbnailEntry(entry!); });
+    thumbnailImages.set(url, entry);
+  }
+  entry.users++;
+  const current = entry;
+  while (thumbnailImages.size > 256) {
+    const oldest = thumbnailImages.keys().next().value!;
+    const evicted = thumbnailImages.get(oldest)!; thumbnailImages.delete(oldest);
+    evicted.evicted = true; disposeThumbnailEntry(evicted);
+  }
+  return { promise: current.promise, release: () => { current.users--; disposeThumbnailEntry(current); } };
 }
 
 function disposeMaterial(material: THREE.Material | THREE.Material[]) {
@@ -110,12 +165,13 @@ function disposeMaterial(material: THREE.Material | THREE.Material[]) {
 }
 
 function createMesh() {
-  if (mesh) { orbitGroup.remove(mesh); mesh.geometry.dispose(); disposeMaterial(mesh.material); }
+  if (mesh) { scene.remove(mesh); mesh.geometry.dispose(); disposeMaterial(mesh.material); }
   const visible = items.slice(0, settings.count); const geometry = new THREE.PlaneGeometry(1, 1);
+  itemIndices.clear(); visible.forEach((item, index) => itemIndices.set(item.id, index));
   const offsets = new Float32Array(visible.length * 2); const kinds = new Float32Array(visible.length);
   const phases = new Float32Array(visible.length); const orbits = new Float32Array(visible.length);
   const heights = new Float32Array(visible.length); const drifts = new Float32Array(visible.length);
-  const spins = new Float32Array(visible.length); const hoverFlags = new Float32Array(visible.length);
+  const spins = new Float32Array(visible.length); const hoverFlags = new Float32Array(visible.length); const selectedFlags = new Float32Array(visible.length);
   visible.forEach((item, index) => {
     offsets[index * 2] = index % atlasGrid / atlasGrid;
     // CanvasTexture flips the canvas vertically on upload, so map row 0 to the
@@ -124,6 +180,7 @@ function createMesh() {
     kinds[index] = kindCode(item.kind);
     phases[index] = item.phase; orbits[index] = item.orbit; heights[index] = item.height;
     drifts[index] = item.drift; spins[index] = item.spin; hoverFlags[index] = index === hovered ? 1 : 0;
+    selectedFlags[index] = selectedIds.has(item.id) ? 1 : 0;
   });
   geometry.setAttribute('tileOffset', new THREE.InstancedBufferAttribute(offsets, 2));
   geometry.setAttribute('mediaKind', new THREE.InstancedBufferAttribute(kinds, 1));
@@ -133,31 +190,35 @@ function createMesh() {
   geometry.setAttribute('itemDrift', new THREE.InstancedBufferAttribute(drifts, 1));
   geometry.setAttribute('itemSpin', new THREE.InstancedBufferAttribute(spins, 1));
   geometry.setAttribute('itemHovered', new THREE.InstancedBufferAttribute(hoverFlags, 1));
+  geometry.setAttribute('itemSelected', new THREE.InstancedBufferAttribute(selectedFlags, 1));
   const material = new THREE.ShaderMaterial({
     uniforms: {
       atlas: { value: atlas }, uGlow: { value: settings.shaderStrength }, uTime: { value: 0 },
       uSpeed: { value: settings.speed }, uFloat: { value: settings.float }, uTilt: { value: settings.tilt },
-      uRadius: { value: settings.radius }, uSpread: { value: settings.spread }, uCardSize: { value: settings.cardSize },
+      uRadius: { value: settings.radius }, uSpread: { value: settings.spread }, uCardSize: { value: settings.cardSize }, uOrbitRotation: { value: 0 }, uMediaFilter: { value: 0 },
     },
     vertexShader: [
-      'attribute vec2 tileOffset;attribute float mediaKind;attribute float itemPhase;attribute float itemOrbit;attribute float itemHeight;attribute float itemDrift;attribute float itemSpin;attribute float itemHovered;',
-      'uniform float uTime;uniform float uSpeed;uniform float uFloat;uniform float uTilt;uniform float uRadius;uniform float uSpread;uniform float uCardSize;',
-      'varying vec2 vUv;varying vec2 vLocal;varying float vKind;',
-      `void main(){vUv=tileOffset+uv/${atlasGrid}.0;vLocal=uv;vKind=mediaKind;`,
+      'attribute vec2 tileOffset;attribute float mediaKind;attribute float itemPhase;attribute float itemOrbit;attribute float itemHeight;attribute float itemDrift;attribute float itemSpin;attribute float itemHovered;attribute float itemSelected;',
+      'uniform float uTime;uniform float uSpeed;uniform float uFloat;uniform float uTilt;uniform float uRadius;uniform float uSpread;uniform float uCardSize;uniform float uOrbitRotation;',
+      'varying vec2 vUv;varying vec2 vLocal;varying float vKind;varying float vHovered;varying float vSelected;',
+      `void main(){vUv=tileOffset+uv/${atlasGrid}.0;vLocal=uv;vKind=mediaKind;vHovered=itemHovered;vSelected=itemSelected;`,
       'float angle=itemPhase+uTime*uSpeed*(0.35+itemOrbit*0.12);float radius=uRadius+itemOrbit*uSpread;',
       'vec3 center=vec3(cos(angle)*radius,itemHeight+sin(uTime*itemDrift+itemPhase)*uFloat+sin(angle)*sin(uTilt+itemOrbit*0.08),sin(angle)*radius);',
-      'float spinAngle=itemSpin+sin(uTime*0.7+itemPhase)*0.14;float c=cos(spinAngle);float s=sin(spinAngle);',
+      'float orbitC=cos(uOrbitRotation);float orbitS=sin(uOrbitRotation);center.xz=mat2(orbitC,-orbitS,orbitS,orbitC)*center.xz;',
+      'float spinAngle=itemSpin+sin(uTime*abs(uSpeed)*3.2+itemPhase)*0.14;float c=cos(spinAngle);float s=sin(spinAngle);',
       'vec2 local=mat2(c,s,-s,c)*position.xy;float scale=uCardSize*(itemHovered>0.5?1.2:1.0);',
       'if(mediaKind<1.5)local*=vec2(1.25,0.76)*scale;else if(mediaKind<3.5)local*=vec2(mediaKind<2.5?1.0:1.1,mediaKind<2.5?1.0:0.82)*scale;else local*=vec2(0.8,1.0)*scale;',
       'vec3 card=mat3(instanceMatrix)*vec3(local,0.0);gl_Position=projectionMatrix*viewMatrix*modelMatrix*vec4(center+card,1.0);}',
     ].join(String.fromCharCode(10)),
     fragmentShader: [
-      'uniform sampler2D atlas;uniform float uGlow;varying vec2 vUv;varying vec2 vLocal;varying float vKind;',
-      'void main(){vec2 p=vLocal-0.5;vec2 sampleUv=vUv;vec3 trim=vec3(0.12,0.16,0.25);vec4 color;',
+      'uniform sampler2D atlas;uniform float uGlow;uniform float uMediaFilter;varying vec2 vUv;varying vec2 vLocal;varying float vKind;varying float vHovered;varying float vSelected;',
+      'void main(){if(uMediaFilter>0.5&&abs(vKind-uMediaFilter)>0.5)discard;vec2 p=vLocal-0.5;vec2 sampleUv=vUv;vec3 trim=vec3(0.12,0.16,0.25);vec4 color;',
       'if(vKind<1.5){if(abs(p.x)>0.49||abs(p.y)>0.47)discard;float edge=step(vLocal.x,0.13)+step(0.87,vLocal.x);float hole=step(0.64,fract(vLocal.y*11.0));if(edge>0.5&&hole>0.5)discard;color=texture2D(atlas,vUv);if(edge>0.5)color.rgb=mix(color.rgb,trim,0.68);}',
       'else if(vKind<2.5){float r=length(p);if(r>0.49)discard;color=texture2D(atlas,vUv);float groove=1.0-smoothstep(0.006,0.016,abs(fract(r*19.0)-0.5));color.rgb*=1.0-groove*0.17;float label=smoothstep(0.14,0.125,r);if(label>0.5)color.rgb=mix(color.rgb,vec3(0.92,0.76,0.31),0.8);}',
       'else if(vKind<3.5){if(abs(p.x)>0.46||p.y<-0.49||p.y>0.40)discard;sampleUv=vUv+vec2(0.0,0.10/32.0);color=vec4(vec3(0.91,0.86,0.65),1.0);if(abs(p.x)<0.39&&p.y>-0.38&&p.y<0.32)color=texture2D(atlas,sampleUv);if(abs(p.x)<0.025&&p.y<0.32&&p.y>-0.38)color.rgb*=0.86;}',
       'else{if(vLocal.x<0.06||vLocal.x>0.94||vLocal.y<0.06||vLocal.y>0.94)discard;color=vec4(vec3(0.94,0.9,0.75),1.0);if(vLocal.x>0.12&&vLocal.x<0.88&&vLocal.y>0.16&&vLocal.y<0.86){vec2 photoUv=(vLocal-vec2(0.12,0.16))/vec2(0.76,0.70);sampleUv=vUv+(photoUv-vLocal)/32.0;color=texture2D(atlas,sampleUv);}}',
+      'float edgeDistance;if(vKind<1.5)edgeDistance=min(0.49-abs(p.x),0.47-abs(p.y));else if(vKind<2.5)edgeDistance=0.49-length(p);else if(vKind<3.5)edgeDistance=min(0.46-abs(p.x),min(p.y+0.49,0.40-p.y));else edgeDistance=min(min(vLocal.x-0.06,0.94-vLocal.x),min(vLocal.y-0.06,0.94-vLocal.y));',
+      'float outline=1.0-smoothstep(0.005,0.045,edgeDistance);if(vSelected>0.5)color.rgb=mix(color.rgb,vec3(0.38,0.95,1.0),outline*0.95);else if(vHovered>0.5)color.rgb=mix(color.rgb,vec3(1.0,0.95,0.46),0.22);',
       'color.rgb*=0.88+uGlow*0.24;gl_FragColor=color;',
       '#include <tonemapping_fragment>',
       '#include <colorspace_fragment>',
@@ -165,7 +226,7 @@ function createMesh() {
     ].join(String.fromCharCode(10)),
   });
   mesh = new THREE.InstancedMesh(geometry, material, visible.length); mesh.frustumCulled = false;
-  mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage); orbitGroup.add(mesh); updateBillboards();
+  mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage); scene.add(mesh); updateBillboards();
 }
 
 function kindCode(kind: MediaKind) { return kind === 'VIDEO' ? 1 : kind === 'AUDIO' ? 2 : kind === 'ARTICLE' ? 3 : 4; }
@@ -196,6 +257,7 @@ function rebuild(options: { data?: boolean; positions?: boolean; rings?: boolean
   else if (options.tilesFrom !== undefined) { resetAtlas(items.slice(options.tilesFrom), options.tilesFrom); void loadTileImages(options.tilesFrom); }
   document.querySelector('#object-count')!.textContent = `OBJECTS · ${Math.min(settings.count, items.length)} / ${totalItems || items.length}`;
   if (options.data) { hovered = -1; focusIndex = -1; setFocus(items.length ? 0 : -1); }
+  wakeRenderer();
 }
 
 function updateCamera() {
@@ -212,7 +274,10 @@ function updateBillboards() {
 
 function resize() {
   const width = host.clientWidth || innerWidth; const height = host.clientHeight || innerHeight;
+  renderer.setPixelRatio(Math.min(devicePixelRatio, settings.renderScale));
   camera.aspect = width / height; camera.updateProjectionMatrix(); renderer.setSize(width, height, false);
+  renderer.domElement.getBoundingClientRect && (canvasBounds = renderer.domElement.getBoundingClientRect());
+  camera.updateMatrixWorld(true);
 }
 
 function update(time: number, delta: number) {
@@ -224,68 +289,77 @@ function update(time: number, delta: number) {
     uniforms.uSpeed.value = settings.speed; uniforms.uFloat.value = settings.float;
     uniforms.uTilt.value = settings.tilt; uniforms.uRadius.value = settings.radius;
     uniforms.uSpread.value = settings.spread; uniforms.uCardSize.value = settings.cardSize;
+    uniforms.uOrbitRotation.value = dragAngle + mouseX * settings.mouseTilt;
+    uniforms.uMediaFilter.value = activeMediaKind === 'ALL' ? 0 : kindCode(activeMediaKind);
   }
   orbitGroup.rotation.y = dragAngle + mouseX * settings.mouseTilt;
   orbitGroup.rotation.x = 0;
-  if (pendingHover && !dragging) { const event = pendingHover; pendingHover = null; hitTest(event); }
+  if (pendingHover && !dragging && (time - lastHoverTime > .08 || !hovered)) {
+    pendingHover = false; lastHoverTime = time; hitTest(hoverX, hoverY);
+  } else if (pointerOverScene && !dragging && hovered >= 0 && time - lastHoverTime > .12) {
+    lastHoverTime = time; hitTest(hoverX, hoverY);
+  }
 }
 
-function animate() {
-  if (document.hidden) { rafId = 0; return; }
-  rafId = requestAnimationFrame(animate); const delta = Math.min(clock.getDelta(), .05); update(clock.elapsedTime, delta); renderer.render(scene, camera); fpsCount++; framesRendered++;
-  const now = performance.now(); if (now - fpsTime > 600) { document.querySelector('#perf')!.textContent = `FPS ${Math.round(fpsCount * 1000 / (now - fpsTime))} · WEBGL`; fpsCount = 0; fpsTime = now; }
+function animate(now = performance.now()) {
+  rafId = 0;
+  if (document.hidden || !document.hasFocus() || viewMode === 'list') return;
+  const configuredCap = document.hasFocus() ? settings.fpsCap : Math.min(settings.fpsCap, 15);
+  const cap = thumbnailLoadJobs > 0 || settings.count > 200 ? Math.min(configuredCap, 15) : configuredCap;
+  if (lastRenderTime && now - lastRenderTime < 1000 / cap - 1) { rafId = requestAnimationFrame(animate); return; }
+  const elapsed = lastRenderTime ? Math.min((now - lastRenderTime) / 1000, .1) : 1 / cap;
+  if (lastRenderTime) {
+    const interval = now - lastRenderTime;
+    if (interval < 1000) { frameIntervalSamples[frameIntervalCursor] = interval; frameIntervalCursor = (frameIntervalCursor + 1) % frameIntervalSamples.length; frameIntervalCount = Math.min(frameIntervalCount + 1, frameIntervalSamples.length); }
+  }
+  lastRenderTime = now; clock.getDelta(); update(clock.elapsedTime, elapsed); renderer.render(scene, camera); fpsCount++; framesRendered++;
+  const frameTime = performance.now(); if (frameTime - fpsTime > 600) { document.querySelector('#perf')!.textContent = `FPS ${Math.round(fpsCount * 1000 / (frameTime - fpsTime))} · WEBGL`; fpsCount = 0; fpsTime = frameTime; }
+  if (Math.abs(settings.speed) > .0001 || settings.float > .0001 || Math.abs(dragVelocity) > .00002 || pendingHover ||
+      (pointerOverScene && hovered >= 0) || (settings.mouseTilt > .0001 && Math.abs(targetX - mouseX) > .002)) {
+    rafId = requestAnimationFrame(animate);
+  }
 }
 
-type ScreenCard = { center: THREE.Vector2; right: THREE.Vector2; up: THREE.Vector2; depth: number };
+function wakeRenderer() {
+  if (!document.hidden && document.hasFocus() && viewMode === 'orbit' && !rafId) rafId = requestAnimationFrame(animate);
+}
+
+type ScreenCard = { centerX: number; centerY: number; left: number; right: number; top: number; bottom: number; depth: number };
+const centerScratch = new THREE.Vector3(); const centerNdcScratch = new THREE.Vector3(); const rightScratch = new THREE.Vector3(); const upScratch = new THREE.Vector3();
+const cornerScratch = new THREE.Vector3(); const cameraScratch = new THREE.Vector3();
+const cornerX = [-1, 1, 1, -1]; const cornerY = [-1, -1, 1, 1];
+const projectedCardScratch: ScreenCard = { centerX: 0, centerY: 0, left: 0, right: 0, top: 0, bottom: 0, depth: 0 };
 
 function projectItem(index: number, time = clock.elapsedTime): ScreenCard | null {
   const item = items[index]; if (!item) return null;
   const radius = settings.radius + item.orbit * settings.spread;
   const angle = item.phase + time * settings.speed * (.35 + item.orbit * .12);
-  const center = new THREE.Vector3(
+  centerScratch.set(
     Math.cos(angle) * radius,
     item.height + Math.sin(time * item.drift + item.phase) * settings.float + Math.sin(angle) * Math.sin(settings.tilt + item.orbit * .08),
     Math.sin(angle) * radius,
   );
+  const orbitRotation = dragAngle + mouseX * settings.mouseTilt; const orbitC = Math.cos(orbitRotation); const orbitS = Math.sin(orbitRotation);
+  const orbitX = centerScratch.x; const orbitZ = centerScratch.z;
+  centerScratch.x = orbitC * orbitX + orbitS * orbitZ; centerScratch.z = -orbitS * orbitX + orbitC * orbitZ;
   const spin = item.spin + Math.sin(time * .7 + item.phase) * .14;
   const width = item.kind === 'VIDEO' ? 1.25 : item.kind === 'ARTICLE' ? 1.1 : item.kind === 'IMAGE' ? .8 : 1;
   const height = item.kind === 'VIDEO' ? .76 : item.kind === 'ARTICLE' ? .82 : item.kind === 'IMAGE' ? 1 : 1;
   const scale = settings.cardSize * (index === hovered ? 1.2 : 1);
   const c = Math.cos(spin); const s = Math.sin(spin);
   const halfWidth = scale * width / 2; const halfHeight = scale * height / 2;
-  const right = new THREE.Vector3(c * halfWidth, s * halfWidth, 0).applyQuaternion(camera.quaternion);
-  const up = new THREE.Vector3(-s * halfHeight, c * halfHeight, 0).applyQuaternion(camera.quaternion);
-  orbitGroup.updateMatrixWorld(true); camera.updateMatrixWorld(true);
-  center.applyMatrix4(orbitGroup.matrixWorld);
-  right.applyQuaternion(orbitGroup.quaternion); up.applyQuaternion(orbitGroup.quaternion);
-  const centerNdc = center.clone().project(camera);
-  const rightNdc = center.clone().add(right).project(camera);
-  const upNdc = center.clone().add(up).project(camera);
-  const rect = renderer.domElement.getBoundingClientRect();
-  const toScreen = (point: THREE.Vector3) => new THREE.Vector2(
-    rect.left + (point.x + 1) * rect.width / 2,
-    rect.top + (1 - point.y) * rect.height / 2,
-  );
-  const centerScreen = toScreen(centerNdc);
-  const cameraSpace = center.clone().applyMatrix4(camera.matrixWorldInverse);
-  return { center: centerScreen, right: toScreen(rightNdc).sub(centerScreen), up: toScreen(upNdc).sub(centerScreen), depth: -cameraSpace.z };
-}
-
-function isInsideItem(index: number, screen: ScreenCard, x: number, y: number) {
-  const dx = x - screen.center.x; const dy = y - screen.center.y;
-  const determinant = screen.right.x * screen.up.y - screen.right.y * screen.up.x;
-  if (Math.abs(determinant) < 0.001) return false;
-  const localX = (dx * screen.up.y - dy * screen.up.x) / determinant;
-  const localY = (screen.right.x * dy - screen.right.y * dx) / determinant;
-  const u = localX * .5 + .5; const v = localY * .5 + .5;
-  const pX = u - .5; const pY = v - .5; const item = items[index];
-  if (item.kind === 'AUDIO') return Math.hypot(pX, pY) <= .49;
-  if (item.kind === 'VIDEO') {
-    const edge = u < .13 || u > .87; const hole = (v * 11) % 1 >= .64;
-    return Math.abs(pX) <= .49 && Math.abs(pY) <= .47 && !(edge && hole);
+  rightScratch.set(c * halfWidth, s * halfWidth, 0).applyQuaternion(camera.quaternion);
+  upScratch.set(-s * halfHeight, c * halfHeight, 0).applyQuaternion(camera.quaternion);
+  const rect = canvasBounds; let left = Infinity; let rightEdge = -Infinity; let top = Infinity; let bottom = -Infinity;
+  for (let corner = 0; corner < 4; corner++) {
+    cornerScratch.copy(centerScratch).addScaledVector(rightScratch, cornerX[corner]).addScaledVector(upScratch, cornerY[corner]).project(camera);
+    const x = rect.left + (cornerScratch.x + 1) * rect.width / 2; const y = rect.top + (1 - cornerScratch.y) * rect.height / 2;
+    left = Math.min(left, x); rightEdge = Math.max(rightEdge, x); top = Math.min(top, y); bottom = Math.max(bottom, y);
   }
-  if (item.kind === 'ARTICLE') return Math.abs(pX) <= .46 && pY >= -.49 && pY <= .40;
-  return u >= .06 && u <= .94 && v >= .06 && v <= .94;
+  centerNdcScratch.copy(centerScratch).project(camera);
+  const centerX = rect.left + (centerNdcScratch.x + 1) * rect.width / 2; const centerY = rect.top + (1 - centerNdcScratch.y) * rect.height / 2;
+  cameraScratch.copy(centerScratch).applyMatrix4(camera.matrixWorldInverse);
+  return Object.assign(projectedCardScratch, { centerX, centerY, left: Math.min(left, centerX), right: Math.max(rightEdge, centerX), top: Math.min(top, centerY), bottom: Math.max(bottom, centerY), depth: -cameraScratch.z });
 }
 
 function setHovered(index: number) {
@@ -295,13 +369,26 @@ function setHovered(index: number) {
   hovered = index;
   if (hovered >= 0 && hovered < attribute.count) attribute.setX(hovered, 1);
   attribute.needsUpdate = true;
+  wakeRenderer();
 }
 
-function hitTest(event: PointerEvent | MouseEvent) {
+function setSelectionAttribute(index: number, selected: boolean) {
+  if (!mesh) return;
+  const attribute = mesh.geometry.getAttribute('itemSelected') as THREE.InstancedBufferAttribute;
+  if (index < 0 || index >= attribute.count) return;
+  attribute.setX(index, selected ? 1 : 0);
+  attribute.needsUpdate = true;
+}
+
+function hitTest(x: number, y: number) {
   let nearest = -1; let nearestDepth = Infinity;
   for (let index = 0; index < Math.min(items.length, mesh.count); index++) {
+    if (activeMediaKind !== 'ALL' && items[index].kind !== activeMediaKind) continue;
     const screen = projectItem(index);
-    if (screen && screen.depth < nearestDepth && isInsideItem(index, screen, event.clientX, event.clientY)) {
+    if (!screen) continue;
+    const width = Math.max(44, screen.right - screen.left + 12); const height = Math.max(44, screen.bottom - screen.top + 12);
+    const centerX = (screen.left + screen.right) / 2; const centerY = (screen.top + screen.bottom) / 2;
+    if (screen && screen.depth < nearestDepth && Math.abs(x - centerX) <= width / 2 && Math.abs(y - centerY) <= height / 2) {
       nearest = index; nearestDepth = screen.depth;
     }
   }
@@ -325,42 +412,154 @@ function setFocus(index: number) {
   document.querySelector('#focus-kind')!.textContent = `${item.kind} · ${item.feedTitle || item.channelTitle}`;
 }
 
+function safeExternalUrl(value: string) {
+  try {
+    const url = new URL(value);
+    return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password ? url.href : null;
+  } catch { return null; }
+}
+
+function safeMediaUrl(value: string) {
+  const safe = safeExternalUrl(value);
+  if (!safe) return null;
+  const hostname = new URL(safe).hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsWith('.local') || hostname.endsWith('.internal')) return null;
+  if (hostname.includes(':')) {
+    if (hostname === '::' || hostname === '::1' || /^(?:fc|fd|fe[89ab]|ff)/.test(hostname)) return null;
+    const mapped = hostname.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+    if (mapped && isPrivateIpv4(mapped[1])) return null;
+    return safe;
+  }
+  if (/^\d+(?:\.\d+){0,3}$/.test(hostname) && isPrivateIpv4(hostname)) return null;
+  return safe;
+}
+
+function isPrivateIpv4(hostname: string) {
+  const octets = hostname.split('.').map(Number);
+  if (octets.length !== 4 || octets.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return true;
+  const [first, second] = octets;
+  return first === 0 || first === 10 || first === 127 || first >= 224 ||
+    (first === 169 && second === 254) || (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && (second === 168 || second === 0)) || (first === 100 && second >= 64 && second <= 127) ||
+    (first === 198 && (second === 18 || second === 19 || second === 51)) || (first === 203 && second === 0 && octets[2] === 113);
+}
+
+function safeAudioUrl(value: string) {
+  if (demoMode && /^data:audio\/(?:wav|mpeg|ogg);base64,/i.test(value)) return value;
+  return safeMediaUrl(value);
+}
+
+function layoutDetailWindows() {
+  const panels = [...detailWindows.values()]; if (!panels.length) return;
+  const top = Math.max(80, (document.querySelector('.masthead')?.getBoundingClientRect().bottom || 72) + 8);
+  const columns = innerWidth >= 980 ? Math.min(2, panels.length) : 1;
+  const rows = Math.ceil(panels.length / columns); const gap = 12;
+  const cellWidth = Math.max(1, (innerWidth - 20 - (columns - 1) * gap) / columns);
+  const cellHeight = Math.max(1, (innerHeight - top - 10 - (rows - 1) * gap) / rows);
+  const width = Math.min(840, cellWidth); const height = Math.min(680, cellHeight);
+  panels.forEach((panel, index) => {
+    const column = index % columns; const row = Math.floor(index / columns);
+    panel.style.width = `${width}px`; panel.style.height = `${height}px`;
+    panel.style.left = `${10 + column * (cellWidth + gap)}px`; panel.style.top = `${top + row * (cellHeight + gap)}px`;
+  });
+}
+
+function raiseDetailWindow(id: string) {
+  const panel = detailWindows.get(id); if (panel) panel.style.zIndex = String(++nextWindowZ);
+}
+
+function attachWindowDrag(panel: HTMLElement, handle: HTMLElement, id: string) {
+  let drag: { x: number; y: number; left: number; top: number } | null = null;
+  panel.addEventListener('pointerdown', () => raiseDetailWindow(id));
+  for (const eventName of ['pointerdown', 'pointerup', 'click', 'wheel']) panel.addEventListener(eventName, (event) => event.stopPropagation());
+  handle.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || (event.target as HTMLElement).closest('button')) return;
+    event.preventDefault(); raiseDetailWindow(id); handle.setPointerCapture(event.pointerId);
+    const rect = panel.getBoundingClientRect(); drag = { x: event.clientX, y: event.clientY, left: rect.left, top: rect.top };
+  });
+  handle.addEventListener('pointermove', (event) => {
+    if (!drag) return;
+    const rect = panel.getBoundingClientRect();
+    const left = Math.max(8 - rect.width, Math.min(innerWidth - 8, drag.left + event.clientX - drag.x));
+    const top = Math.max(8, Math.min(innerHeight - 44, drag.top + event.clientY - drag.y));
+    panel.style.left = `${left}px`; panel.style.top = `${top}px`;
+  });
+  const stop = () => { drag = null; };
+  handle.addEventListener('pointerup', stop); handle.addEventListener('pointercancel', stop);
+}
+
 function openMedia(index: number) {
   const item = items[index]; if (!item) return;
-  const panel = document.querySelector<HTMLElement>('#player')!; const content = document.querySelector<HTMLDivElement>('#player-content')!;
-  content.replaceChildren(); document.querySelector('#player-kind')!.textContent = item.kind; document.querySelector('#player-title')!.textContent = item.title;
-  document.querySelector('#player-source')!.textContent = `${item.feedTitle} · ${new Date(item.publishedAt).toLocaleDateString('ja-JP')}`;
-  const external = document.createElement('a'); external.href = item.url; external.target = '_blank'; external.rel = 'noopener noreferrer'; external.textContent = '記事を元サイトで開く ↗'; external.className = 'external-link';
-  if (demoMode) { external.removeAttribute('target'); external.removeAttribute('href'); external.textContent = '公開デモの合成サンプル'; }
+  const id = item.id;
+  const existing = detailWindows.get(id);
+  if (existing) {
+    const timer = closeTimers.get(id); if (timer) window.clearTimeout(timer); closeTimers.delete(id);
+    existing.classList.remove('player-closing'); existing.dataset.closing = 'false'; raiseDetailWindow(id); return;
+  }
+  const panel = document.createElement('aside'); panel.className = 'player player-opening'; panel.dataset.entryId = id; panel.dataset.closing = 'false';
+  panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', item.title); panel.tabIndex = -1;
+  const handle = document.createElement('div'); handle.className = 'player-drag-handle'; handle.setAttribute('aria-label', 'ドラッグしてウィンドウを移動');
+  const heading = document.createElement('div'); heading.className = 'player-heading';
+  const kind = document.createElement('span'); kind.className = 'player-kind'; kind.textContent = item.kind;
+  const title = document.createElement('h2'); title.className = 'player-title'; title.textContent = item.title;
+  const source = document.createElement('small'); source.className = 'player-source'; source.textContent = `${item.feedTitle || item.channelTitle} · ${new Date(item.publishedAt).toLocaleDateString('ja-JP')}`;
+  heading.append(kind, title, source); handle.append(heading);
+  const close = document.createElement('button'); close.className = 'close-button'; close.setAttribute('aria-label', `${item.title}を閉じる`); close.textContent = '×';
+  close.addEventListener('click', () => closeMedia(id));
+  const actions = document.createElement('div'); actions.className = 'player-actions';
+  const star = document.createElement('button'); star.type = 'button'; star.className = `player-star${item.starred ? ' entry-starred' : ''}`; star.textContent = item.starred ? '★' : '☆';
+  star.setAttribute('aria-label', item.starred ? 'お気に入りを外す' : 'お気に入りにする');
+  star.addEventListener('click', () => persistEntryState(item, { starred: !item.starred })); actions.append(star);
+  const content = document.createElement('div'); content.className = 'player-content';
+  panel.append(handle, actions, close, content);
+  panel.style.zIndex = String(++nextWindowZ);
+  document.querySelector('#detail-windows')!.append(panel); detailWindows.set(id, panel);
+  layoutDetailWindows();
+  selectedIds.add(id); setSelectionAttribute(index, true); renderEntriesList(); attachWindowDrag(panel, handle, id); wakeRenderer();
+  requestAnimationFrame(() => panel.classList.add('player-open'));
+  panel.addEventListener('animationend', () => panel.classList.remove('player-opening', 'player-open'), { once: true });
+  panel.focus({ preventScroll: true });
+  const external = document.createElement('a'); const externalUrl = safeExternalUrl(item.url);
+  if (externalUrl) { external.href = externalUrl; external.target = '_blank'; external.rel = 'noopener noreferrer'; }
+  else external.setAttribute('aria-disabled', 'true');
+  external.textContent = demoMode ? '公開デモの合成サンプル' : '記事を元サイトで開く ↗'; external.className = 'external-link';
+  if (demoMode) { external.removeAttribute('target'); external.removeAttribute('href'); }
   const enclosure = item.enclosures.find((media) => media.mime_type.startsWith('audio/') || media.mime_type.startsWith('video/'));
   if (item.kind === 'IMAGE') {
-    const image = new Image(); image.alt = item.title; image.src = item.thumbnail || placeholderUrl(item.color, item.title); image.onerror = () => { image.onerror = null; image.src = placeholderUrl(item.color, item.title); }; content.append(image);
+    const image = new Image(); image.alt = item.title; image.decoding = 'async'; image.src = item.thumbnail || placeholderUrl(item.color, item.title); image.onerror = () => { image.onerror = null; image.src = placeholderUrl(item.color, item.title); }; content.append(image);
   } else if (item.kind === 'AUDIO' && enclosure) {
-    const audio = document.createElement('audio'); audio.controls = true; audio.autoplay = true; audio.src = enclosure.url; content.append(audio);
+    const audioUrl = safeAudioUrl(enclosure.url); if (audioUrl) { const audio = document.createElement('audio'); audio.controls = true; audio.autoplay = true; audio.src = audioUrl; content.append(audio); }
   } else if (item.kind === 'VIDEO') {
     const videoId = youtubeId(item.url);
-    if (enclosure?.mime_type.startsWith('video/')) { const video = document.createElement('video'); video.controls = true; video.autoplay = true; video.src = enclosure.url; content.append(video); }
+    const videoUrl = enclosure?.mime_type.startsWith('video/') ? safeMediaUrl(enclosure.url) : null;
+    if (videoUrl) { const video = document.createElement('video'); video.controls = true; video.autoplay = true; video.src = videoUrl; content.append(video); }
     else if (videoId) { const frame = document.createElement('iframe'); frame.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?autoplay=1`; frame.title = item.title; frame.allow = 'autoplay; encrypted-media; picture-in-picture'; frame.allowFullscreen = true; content.append(frame); }
-    else { const image = new Image(); image.alt = item.title; image.src = item.thumbnail || placeholderUrl(item.color, item.title); content.append(image); }
+    else { const image = new Image(); image.alt = item.title; image.decoding = 'async'; image.src = item.thumbnail || placeholderUrl(item.color, item.title); content.append(image); }
   } else {
     const article = document.createElement('div'); article.className = 'article-preview'; article.textContent = item.summary || '本文プレビューはありません。元サイトを開いてください。'; content.append(article);
   }
-  content.append(external); panel.hidden = false;
-  if (item.status !== 'read') { item.status = 'read'; void api(`/entries/${item.id}/read`, { method: 'PUT' }).catch((error) => notify(error.message)); }
+  content.append(external);
+  if (item.status !== 'read') persistEntryState(item, { status: 'read' });
 }
 
 function youtubeId(value: string) {
   try {
     const url = new URL(value);
     if (url.hostname === 'youtu.be') return url.pathname.slice(1).split('/')[0];
-    if (url.hostname.endsWith('youtube.com')) return url.searchParams.get('v') || url.pathname.split('/').filter(Boolean).at(-1) || null;
+    if (url.hostname === 'youtube.com' || url.hostname.endsWith('.youtube.com')) return url.searchParams.get('v') || url.pathname.split('/').filter(Boolean).at(-1) || null;
   } catch { /* invalid external URL */ }
   return null;
 }
 
-function closeMedia() {
-  const panel = document.querySelector<HTMLElement>('#player')!; const content = document.querySelector<HTMLDivElement>('#player-content')!;
-  content.querySelectorAll<HTMLMediaElement>('audio,video').forEach((media) => media.pause()); content.replaceChildren(); panel.hidden = true;
+function closeMedia(id: string) {
+  const panel = detailWindows.get(id); if (!panel || panel.dataset.closing === 'true') return;
+  panel.dataset.closing = 'true'; panel.classList.add('player-closing');
+  const timer = window.setTimeout(() => {
+    panel.querySelectorAll<HTMLMediaElement>('audio,video').forEach((media) => { media.pause(); media.removeAttribute('src'); media.querySelectorAll('source').forEach((source) => source.removeAttribute('src')); media.load(); });
+    panel.querySelectorAll<HTMLIFrameElement>('iframe').forEach((frame) => { frame.src = 'about:blank'; });
+    panel.remove(); detailWindows.delete(id); closeTimers.delete(id); selectedIds.delete(id); setSelectionAttribute(itemIndices.get(id) ?? -1, false); layoutDetailWindows(); wakeRenderer();
+  }, 86);
+  closeTimers.set(id, timer);
 }
 
 function notify(message: string) { const element = document.querySelector('#toast')!; element.textContent = message; element.classList.add('visible'); setTimeout(() => element.classList.remove('visible'), 2800); }
@@ -370,10 +569,13 @@ function importSettings(value: unknown) {
   if (!value || typeof value !== 'object') throw new Error('設定を読み取れません');
   const candidate = value as Partial<Settings>;
   for (const key of Object.keys(defaults) as (keyof Settings)[]) {
+    if (candidate[key] === undefined) continue;
     if (typeof defaults[key] === 'number' && (typeof candidate[key] !== 'number' || !Number.isFinite(candidate[key]))) throw new Error('設定値が不正です');
     if (typeof defaults[key] === 'string' && typeof candidate[key] !== 'string') throw new Error('設定値が不正です');
   }
-  Object.assign(settings, candidate); settings.count = Math.max(20, Math.min(500, Math.round(settings.count))); settings.orbitCount = Math.max(2, Math.min(10, Math.round(settings.orbitCount)));
+  Object.assign(settings, defaults, candidate); settings.count = Math.max(20, Math.min(500, Math.round(settings.count))); settings.orbitCount = Math.max(2, Math.min(10, Math.round(settings.orbitCount)));
+  settings.fpsCap = ([10, 15, 30, 60].includes(settings.fpsCap) ? settings.fpsCap : 30) as Settings['fpsCap'];
+  settings.renderScale = Math.max(.35, Math.min(1, settings.renderScale));
   applyBackground(); rebuild({ data: false, positions: true, rings: true, camera: true, tilesFrom: 0 }); pane.refresh(); saveSettings();
 }
 
@@ -398,11 +600,14 @@ pane.addBinding(settings, 'mouseTilt', { min: 0, max: .6, step: .01, label: 'マ
 pane.addBinding(settings, 'orbitColor', { view: 'color', label: '軌道色' }).on('change', buildRings);
 pane.addBinding(settings, 'background', { view: 'color', label: '背景色' }).on('change', applyBackground);
 pane.addBinding(settings, 'shaderStrength', { min: 0, max: 1, step: .01, label: 'GLSL発光' });
+pane.addBinding(settings, 'fpsCap', { options: { '10 FPS': 10, '15 FPS': 15, '30 FPS': 30, '60 FPS': 60 }, label: '描画上限' });
+pane.addBinding(settings, 'renderScale', { min: .35, max: 1, step: .05, label: '描画解像度' }).on('change', resize);
 pane.addButton({ title: '設定を保存 / JSONを書き出す' }).on('click', () => { saveSettings(); exportSettings(); });
 pane.addButton({ title: 'JSONを読み込む' }).on('click', () => document.querySelector<HTMLInputElement>('#preset-file')!.click());
-pane.addButton({ title: '初期値に戻す' }).on('click', () => { Object.assign(settings, defaults); applyBackground(); rebuild({ data: false, positions: true, rings: true, camera: true, tilesFrom: 0 }); pane.refresh(); saveSettings(); });
+pane.addButton({ title: '低負荷モード（10 FPS / 35%解像度）' }).on('click', () => { settings.fpsCap = 10; settings.renderScale = .35; resize(); pane.refresh(); saveSettings(); wakeRenderer(); });
+pane.addButton({ title: '初期値に戻す' }).on('click', () => { Object.assign(settings, defaults); applyBackground(); resize(); rebuild({ data: false, positions: true, rings: true, camera: true, tilesFrom: 0 }); pane.refresh(); saveSettings(); });
 
-const fileInput = document.createElement('input'); fileInput.id = 'preset-file'; fileInput.type = 'file'; fileInput.accept = 'application/json'; fileInput.hidden = true; document.body.append(fileInput);
+const fileInput = document.querySelector<HTMLInputElement>('#preset-file')!;
 fileInput.addEventListener('change', async () => { if (!fileInput.files?.[0]) return; try { importSettings(JSON.parse(await fileInput.files[0].text())); } catch { notify('設定ファイルを読み込めませんでした'); } fileInput.value = ''; });
 
 function toOrbiter(item: FeedItem, index: number): Orbiter {
@@ -414,7 +619,7 @@ async function ensureCount(target: number) {
   loading = true;
   try {
     while (items.length < target && hasMore) {
-      const page = await listEntries(activeCategory, currentSearch, offset, Math.min(200, target - items.length));
+      const page = await listEntries(activeCategory, currentSearch, offset, Math.min(200, target - items.length), activeEntryStatus, activeFeedId);
       appendPage(page);
       if (!page.items.length) break;
     }
@@ -435,11 +640,11 @@ async function loadEntries(reset = false) {
     if (reset) { items = []; offset = 0; totalItems = 0; hasMore = true; }
     const target = reset ? settings.count : Math.min(items.length + 100, settings.count + 100);
     do {
-      const page = await listEntries(activeCategory, currentSearch, offset, Math.min(200, Math.max(1, target - items.length)));
+      const page = await listEntries(activeCategory, currentSearch, offset, Math.min(200, Math.max(1, target - items.length)), activeEntryStatus, activeFeedId);
       appendPage(page);
       if (!page.items.length || items.length >= target) break;
     } while (hasMore);
-    rebuild(); document.querySelector<HTMLElement>('#scene-loading')!.hidden = items.length > 0;
+    rebuild(); renderEntriesList(); document.querySelector<HTMLElement>('#scene-loading')!.hidden = items.length > 0;
     if (!items.length) { document.querySelector('#scene-loading')!.textContent = '記事がありません。購読先を発掘して追加してください。'; notify('記事がありません。購読先を追加してください。'); }
   } catch (error) {
     document.querySelector<HTMLElement>('#scene-loading')!.hidden = false; document.querySelector<HTMLElement>('#scene-loading')!.textContent = 'Minifluxに接続できません。ComposeとAPIキーを確認してください。'; notify((error as Error).message);
@@ -451,11 +656,11 @@ async function loadMore() {
   lastLoadMore = performance.now(); loading = true;
   try {
     const previousLength = items.length;
-    const page = await listEntries(activeCategory, currentSearch, offset, 100); appendPage(page);
+    const page = await listEntries(activeCategory, currentSearch, offset, 100, activeEntryStatus, activeFeedId); appendPage(page);
     const nextCount = Math.min(500, settings.count + 100);
     if (items.length > nextCount) items = items.slice(-nextCount);
     settings.count = Math.min(nextCount, items.length);
-    rebuild({ data: false, positions: true, rings: false, camera: false, tilesFrom: previousLength }); pane.refresh(); notify(`${items.length} / ${totalItems} 件を表示中`);
+    rebuild({ data: false, positions: true, rings: false, camera: false, tilesFrom: previousLength }); renderEntriesList(); pane.refresh(); notify(`${items.length} / ${totalItems} 件を表示中`);
   } catch (error) { notify((error as Error).message); }
   finally { loading = false; }
 }
@@ -463,9 +668,9 @@ async function loadMore() {
 async function selectRandom() {
   if (loading) return; loading = true;
   try {
-    const item = await getRandom(activeCategory, currentSearch);
+    const item = await getRandom(activeCategory, currentSearch, activeEntryStatus, activeFeedId);
     items = [toOrbiter(item, 0), ...items.filter((candidate) => candidate.id !== item.id)];
-    focusIndex = -1; rebuild(); notify('蓄積記事全体からランダムに選びました');
+    focusIndex = -1; rebuild(); renderEntriesList(); notify('蓄積記事全体からランダムに選びました');
   } catch (error) { notify((error as Error).message); }
   finally { loading = false; }
 }
@@ -479,8 +684,67 @@ function drawChannels() {
   }
 }
 
+function renderEntriesList() {
+  if (viewMode !== 'list') return;
+  const list = document.querySelector<HTMLElement>('#entries-list')!; list.replaceChildren();
+  const entries = items.slice(0, settings.count).filter((item) => {
+    if (activeMediaKind !== 'ALL' && item.kind !== activeMediaKind) return false;
+    if (activeEntryStatus === 'unread' && item.status !== 'unread') return false;
+    if (activeEntryStatus === 'read' && item.status !== 'read') return false;
+    if (activeEntryStatus === 'starred' && !item.starred) return false;
+    return true;
+  });
+  for (const item of entries) {
+    const row = document.createElement('article'); row.className = 'entry-list-row'; row.dataset.entryId = item.id;
+    const open = document.createElement('button'); open.type = 'button'; open.className = 'entry-open';
+    const title = document.createElement('strong'); title.textContent = item.title;
+    const metadata = document.createElement('small'); metadata.textContent = `${item.kind} · ${item.feedTitle || item.channelTitle} · ${new Date(item.publishedAt).toLocaleDateString('ja-JP')}`;
+    open.append(title, metadata); open.addEventListener('click', () => openMedia(items.indexOf(item)));
+    const star = document.createElement('button'); star.type = 'button'; star.className = item.starred ? 'entry-starred' : '';
+    star.textContent = item.starred ? '★' : '☆'; star.setAttribute('aria-label', `${item.starred ? 'お気に入りを外す' : 'お気に入りにする'}: ${item.title}`);
+    star.addEventListener('click', () => persistEntryState(item, { starred: !item.starred }));
+    const read = document.createElement('button'); read.type = 'button'; read.className = 'entry-read-toggle'; read.textContent = item.status === 'read' ? '既読' : '未読';
+    read.setAttribute('aria-label', `${item.status === 'read' ? '未読' : '既読'}にする: ${item.title}`);
+    read.addEventListener('click', () => persistEntryState(item, { status: item.status === 'read' ? 'unread' : 'read' }));
+    row.append(open, star, read); list.append(row);
+  }
+  if (!entries.length) { const empty = document.createElement('p'); empty.textContent = 'この条件の記事は、現在読み込まれていません。条件を変えるか再読み込みしてください。'; list.append(empty); }
+}
+
+function persistEntryState(item: Orbiter, values: { status?: 'read' | 'unread'; starred?: boolean }) {
+  const previous = { status: item.status, starred: item.starred }; Object.assign(item, values); renderEntriesList();
+  const panel = detailWindows.get(item.id); const star = panel?.querySelector<HTMLButtonElement>('.player-star');
+  if (star) { star.textContent = item.starred ? '★' : '☆'; star.classList.toggle('entry-starred', item.starred); star.setAttribute('aria-label', item.starred ? 'お気に入りを外す' : 'お気に入りにする'); }
+  void updateEntry(item.id, values).catch((error) => { Object.assign(item, previous); renderEntriesList(); notify((error as Error).message); });
+}
+
+function setViewMode(mode: 'orbit' | 'list') {
+  viewMode = mode; localStorage.setItem('bfeed-view-mode', mode);
+  document.querySelector('main')!.classList.toggle('list-mode', mode === 'list');
+  document.querySelector<HTMLElement>('#entries-list')!.hidden = mode !== 'list';
+  document.querySelector<HTMLElement>('#controls')!.hidden = mode === 'list';
+  document.querySelector<HTMLButtonElement>('#view-toggle')!.textContent = mode === 'list' ? '3Dで探索' : '一覧表示';
+  renderEntriesList();
+  if (mode === 'list') { if (rafId) cancelAnimationFrame(rafId); rafId = 0; }
+  else { lastRenderTime = 0; wakeRenderer(); }
+}
+
 async function refreshChannels() {
   const result = await api<{ channels: Channel[] }>('/channels'); channels = result.channels; drawChannels();
+}
+
+async function refreshFeedFilter() {
+  const feeds = await listFeeds();
+  const select = document.querySelector<HTMLSelectElement>('#feed-filter')!;
+  if (activeFeedId !== null && !feeds.some((feed) => feed.id === activeFeedId)) {
+    activeFeedId = null;
+    localStorage.removeItem('bfeed-feed-id');
+  }
+  select.replaceChildren(new Option('すべての購読先', ''));
+  for (const feed of feeds) {
+    select.append(new Option(`${feed.title}${feed.disabled ? '（停止中）' : ''}`, String(feed.id), false, feed.id === activeFeedId));
+  }
+  select.value = activeFeedId === null ? '' : String(activeFeedId);
 }
 
 function setupDiscovery() {
@@ -535,7 +799,7 @@ function setupDiscovery() {
       return { url: found[index].url, category_id: select.value ? Number(select.value) : null };
     });
     if (!selected.length) { notify('追加するフィードを選択してください'); return; }
-    try { const result = await jsonPost<{ added: number }>('/feeds/bulk', { feeds: selected }); status.textContent = `${result.added}件を登録しました。Minifluxが定期巡回します。`; await refreshChannels(); notify(`${result.added}件のフィードを登録しました`); }
+    try { const result = await jsonPost<{ added: number }>('/feeds/bulk', { feeds: selected }); status.textContent = `${result.added}件を登録しました。Minifluxが定期巡回します。`; await refreshChannels(); await refreshFeedFilter(); notify(`${result.added}件のフィードを登録しました`); }
     catch (error) { notify((error as Error).message); }
   });
   document.querySelector('#new-channel')!.addEventListener('click', async () => {
@@ -556,6 +820,10 @@ function setupSubscriptions() {
   const list = document.querySelector<HTMLElement>('#subscription-list')!;
   const status = document.querySelector<HTMLElement>('#subscription-status')!;
   const categorySelect = document.querySelector<HTMLSelectElement>('#subscription-category')!;
+  const candidateSelect = document.querySelector<HTMLSelectElement>('#subscription-candidate')!;
+  const urlInput = document.querySelector<HTMLInputElement>('#subscription-url')!;
+  let detectedFor = '';
+  let detectedFeeds: { url: string; title: string }[] = [];
   const updateCategories = () => {
     categorySelect.replaceChildren(new Option('チャンネルなし', ''));
     for (const channel of channels) categorySelect.append(new Option(channel.title, String(channel.id)));
@@ -566,15 +834,38 @@ function setupSubscriptions() {
       const row = document.createElement('div'); row.className = 'subscription-row';
       const detail = document.createElement('span');
       const title = document.createElement('strong'); title.textContent = feed.title;
-      const url = document.createElement('small'); url.textContent = `${feed.disabled ? '停止中' : '巡回中'} · ${feed.feedUrl}`;
+      const errorState = feed.parsingErrorCount ? ` · 最終取得失敗 ${feed.parsingErrorCount}回` : '';
+      const url = document.createElement('small'); url.textContent = `${feed.disabled ? '停止中' : '巡回中'} · ${feed.feedUrl}${errorState}`;
       detail.append(title, url);
+      const category = document.createElement('select'); category.setAttribute('aria-label', `チャンネル: ${feed.title}`);
+      category.append(new Option('チャンネルなし', ''));
+      for (const channel of channels) category.append(new Option(channel.title, String(channel.id), false, feed.category?.id === channel.id));
+      category.disabled = feed.disabled;
+      category.addEventListener('change', async () => {
+        const categoryId = Number(category.value); if (!categoryId) return;
+        category.disabled = true;
+        try {
+          const updated = await setFeedCategory(feed.id, categoryId);
+          render(feeds.map((item) => item.id === feed.id ? updated : item));
+          status.textContent = `${feed.title}を「${updated.category?.title || 'チャンネルなし'}」に移動しました。`;
+        } catch (error) { status.textContent = (error as Error).message; category.disabled = false; }
+      });
       const toggle = document.createElement('button'); toggle.type = 'button'; toggle.textContent = feed.disabled ? '再開' : '購読停止'; toggle.setAttribute('aria-label', `${feed.disabled ? '再開' : '購読停止'}: ${feed.title}`);
       toggle.addEventListener('click', async () => {
         toggle.disabled = true;
         try { const updated = await setFeedDisabled(feed.id, !feed.disabled); render(feeds.map((item) => item.id === feed.id ? updated : item)); status.textContent = updated.disabled ? '購読を停止しました。取得済みの記事は保持しています。' : '購読を再開しました。'; }
         catch (error) { status.textContent = (error as Error).message; toggle.disabled = false; }
       });
-      row.append(detail, toggle); list.append(row);
+      const actions = document.createElement('div'); actions.className = 'subscription-actions';
+      const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '今すぐ更新'; refresh.disabled = feed.disabled;
+      refresh.setAttribute('aria-label', `更新を再試行: ${feed.title}`);
+      refresh.addEventListener('click', async () => {
+        refresh.disabled = true;
+        try { await refreshFeed(feed.id); status.textContent = `${feed.title}の更新を依頼しました。数分後に再読み込みしてください。`; }
+        catch (error) { status.textContent = (error as Error).message; }
+        finally { refresh.disabled = feed.disabled; }
+      });
+      actions.append(category, refresh, toggle); row.append(detail, actions); list.append(row);
     }
     status.textContent = `${feeds.length}件（巡回中 ${feeds.filter((feed) => !feed.disabled).length}件 / 停止中 ${feeds.filter((feed) => feed.disabled).length}件）`;
   };
@@ -583,44 +874,91 @@ function setupSubscriptions() {
     try { render(await listFeeds()); } catch (error) { status.textContent = (error as Error).message; }
   });
   document.querySelector('#close-subscriptions')!.addEventListener('click', () => { panel.hidden = true; });
+  urlInput.addEventListener('input', () => { detectedFor = ''; detectedFeeds = []; candidateSelect.hidden = true; });
   document.querySelector<HTMLFormElement>('#subscription-form')!.addEventListener('submit', async (event) => {
-    event.preventDefault(); const urlInput = document.querySelector<HTMLInputElement>('#subscription-url')!; const submit = (event.currentTarget as HTMLFormElement).querySelector<HTMLButtonElement>('button[type=submit]')!;
-    submit.disabled = true; status.textContent = '購読先を追加しています…';
+    event.preventDefault(); const form = event.currentTarget as HTMLFormElement; const submit = form.querySelector<HTMLButtonElement>('button[type=submit]')!;
+    submit.disabled = true; status.textContent = 'RSSフィードを自動検出しています…';
     try {
-      await addFeed(urlInput.value.trim(), categorySelect.value ? Number(categorySelect.value) : null);
-      urlInput.value = ''; render(await listFeeds()); await refreshChannels(); notify('フィードを購読しました');
+      const sourceUrl = urlInput.value.trim(); let feedUrl = sourceUrl;
+      if (detectedFor === sourceUrl && detectedFeeds.length > 1) feedUrl = detectedFeeds[Number(candidateSelect.value)]?.url || sourceUrl;
+      else {
+        try { detectedFeeds = (await jsonPost<{ feeds: { url: string; title: string }[] }>('/discover', { url: sourceUrl })).feeds || []; }
+        catch { detectedFeeds = []; }
+        detectedFor = sourceUrl;
+        if (detectedFeeds.length > 1) {
+          candidateSelect.replaceChildren(...detectedFeeds.map((feed, index) => new Option(feed.title || feed.url, String(index))));
+          candidateSelect.hidden = false; status.textContent = `${detectedFeeds.length}件の候補を検出しました。購読するフィードを選んでください。`; return;
+        }
+        if (detectedFeeds.length === 1) feedUrl = detectedFeeds[0].url;
+      }
+      await addFeed(feedUrl, categorySelect.value ? Number(categorySelect.value) : null);
+      urlInput.value = ''; detectedFor = ''; detectedFeeds = []; candidateSelect.hidden = true;
+      render(await listFeeds()); await refreshChannels(); await refreshFeedFilter(); notify('フィードを購読しました');
     } catch (error) { status.textContent = (error as Error).message; }
     finally { submit.disabled = false; }
   });
 }
 
 const saved = localStorage.getItem('bfeed-playground-settings');
-if (saved) { try { const candidate = JSON.parse(saved) as Partial<Settings>; if (candidate && typeof candidate === 'object') Object.assign(settings, candidate); } catch { localStorage.removeItem('bfeed-playground-settings'); } }
+if (saved) { try { const candidate = JSON.parse(saved) as Partial<Settings>; if (candidate && typeof candidate === 'object') Object.assign(settings, defaults, candidate); } catch { localStorage.removeItem('bfeed-playground-settings'); } }
+settings.fpsCap = ([10, 15, 30, 60].includes(settings.fpsCap) ? settings.fpsCap : 30) as Settings['fpsCap'];
+settings.renderScale = Number.isFinite(settings.renderScale) ? Math.max(.35, Math.min(1, settings.renderScale)) : defaults.renderScale;
 const requestedCount = Number(new URLSearchParams(location.search).get('count'));
 if (Number.isFinite(requestedCount) && requestedCount >= 20 && requestedCount <= 500) settings.count = requestedCount;
-applyBackground(); resetAtlas([]); createMesh(); buildRings(); resize(); animate(); window.addEventListener('resize', resize);
+applyBackground(); resetAtlas([]); createMesh(); buildRings(); resize(); wakeRenderer(); window.addEventListener('resize', () => { resize(); wakeRenderer(); });
+window.addEventListener('resize', layoutDetailWindows);
+document.querySelector<HTMLSelectElement>('#entry-status')!.value = activeEntryStatus;
+document.querySelector<HTMLSelectElement>('#feed-filter')!.value = activeFeedId === null ? '' : String(activeFeedId);
+document.querySelector<HTMLSelectElement>('#media-filter')!.value = activeMediaKind;
+if (viewMode === 'list') setViewMode('list');
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { if (rafId) cancelAnimationFrame(rafId); rafId = 0; }
-  else if (!rafId) { clock.getDelta(); fpsCount = 0; fpsTime = performance.now(); rafId = requestAnimationFrame(animate); }
+  if (document.hidden) {
+    if (rafId) cancelAnimationFrame(rafId); rafId = 0; lastRenderTime = 0;
+    for (const controller of thumbnailControllers) controller.abort();
+  } else {
+    visibilityWaiters.splice(0).forEach((resolve) => resolve());
+    if (viewMode === 'orbit') { clock.getDelta(); fpsCount = 0; fpsTime = performance.now(); lastRenderTime = 0; wakeRenderer(); }
+  }
 });
+window.addEventListener('blur', () => { lastRenderTime = 0; if (rafId) cancelAnimationFrame(rafId); rafId = 0; });
+window.addEventListener('focus', () => { lastRenderTime = 0; wakeRenderer(); });
 renderer.domElement.addEventListener('pointerdown', (event) => { dragging = true; dragMoved = false; pointerX = event.clientX; pointerTime = performance.now(); dragVelocity = 0; renderer.domElement.setPointerCapture(event.pointerId); renderer.domElement.style.cursor = 'grabbing'; });
 let pointerDownX = 0;
 renderer.domElement.addEventListener('pointerdown', (event) => { pointerDownX = event.clientX; }, { capture: true });
 renderer.domElement.addEventListener('pointermove', (event) => {
-  if (dragging) { const now = performance.now(); const dx = event.clientX - pointerX; const elapsed = Math.max(1, now - pointerTime); if (Math.abs(event.clientX - pointerDownX) > 5) dragMoved = true; pointerX = event.clientX; pointerTime = now; dragAngle += dx * .006; dragVelocity = dx * .006 / (elapsed / 1000); return; }
-  targetX = (event.clientX / innerWidth - .5) * 2; pendingHover = event;
+  if (dragging) { const now = performance.now(); const dx = event.clientX - pointerX; const elapsed = Math.max(1, now - pointerTime); if (Math.abs(event.clientX - pointerDownX) > 5) dragMoved = true; pointerX = event.clientX; pointerTime = now; dragAngle += dx * .006; dragVelocity = dx * .006 / (elapsed / 1000); wakeRenderer(); return; }
+  targetX = (event.clientX / innerWidth - .5) * 2; hoverX = event.clientX; hoverY = event.clientY; pointerOverScene = true; pendingHover = true; wakeRenderer();
 });
+renderer.domElement.addEventListener('pointerleave', () => { pointerOverScene = false; pendingHover = false; setHovered(-1); renderer.domElement.style.cursor = 'grab'; });
 renderer.domElement.addEventListener('pointerup', () => { dragging = false; renderer.domElement.style.cursor = hovered >= 0 ? 'pointer' : 'grab'; });
 renderer.domElement.addEventListener('pointercancel', () => { dragging = false; });
-renderer.domElement.addEventListener('click', (event) => { if (dragMoved) { dragMoved = false; return; } const index = hitTest(event); if (index >= 0) openMedia(index); });
+renderer.domElement.addEventListener('click', (event) => { if (dragMoved) { dragMoved = false; return; } const index = hitTest(event.clientX, event.clientY); if (index >= 0) openMedia(index); });
 renderer.domElement.addEventListener('wheel', (event) => { if (event.deltaY > 0) void loadMore(); }, { passive: true });
-document.querySelector('#close-player')!.addEventListener('click', closeMedia);
 document.querySelector('#shuffle')!.addEventListener('click', () => { settings.seed = Math.floor(Math.random() * 100000); dragAngle = 0; rebuild(); notify('軌道を組み替えました'); });
 document.querySelector('#random-item')!.addEventListener('click', () => void selectRandom());
 document.querySelector('#focus-card')!.addEventListener('click', () => { if (focusIndex >= 0) openMedia(focusIndex); });
 document.querySelector('#load-more')!.addEventListener('click', () => void loadMore());
 document.querySelector('#search-form')!.addEventListener('submit', (event) => { event.preventDefault(); currentSearch = document.querySelector<HTMLInputElement>('#search')!.value.trim(); void loadEntries(true); });
 document.querySelector('#clear-search')!.addEventListener('click', () => { document.querySelector<HTMLInputElement>('#search')!.value = ''; currentSearch = ''; void loadEntries(true); });
+document.querySelector<HTMLSelectElement>('#entry-status')!.addEventListener('change', (event) => {
+  activeEntryStatus = (event.currentTarget as HTMLSelectElement).value as EntryStatus; localStorage.setItem('bfeed-entry-status', activeEntryStatus); void loadEntries(true);
+});
+document.querySelector<HTMLSelectElement>('#feed-filter')!.addEventListener('change', (event) => {
+  const selected = Number((event.currentTarget as HTMLSelectElement).value);
+  activeFeedId = Number.isInteger(selected) && selected > 0 ? selected : null;
+  if (activeFeedId === null) localStorage.removeItem('bfeed-feed-id'); else localStorage.setItem('bfeed-feed-id', String(activeFeedId));
+  void loadEntries(true);
+});
+document.querySelector<HTMLSelectElement>('#media-filter')!.addEventListener('change', (event) => {
+  activeMediaKind = (event.currentTarget as HTMLSelectElement).value as typeof activeMediaKind; localStorage.setItem('bfeed-media-kind', activeMediaKind); renderEntriesList();
+});
+document.querySelector<HTMLButtonElement>('#view-toggle')!.addEventListener('click', () => setViewMode(viewMode === 'orbit' ? 'list' : 'orbit'));
+document.querySelector<HTMLButtonElement>('#refresh-feeds')!.addEventListener('click', async (event) => {
+  const button = event.currentTarget as HTMLButtonElement; button.disabled = true;
+  try { await refreshFeeds(); notify('Minifluxに全購読先の更新を依頼しました'); }
+  catch (error) { notify((error as Error).message); }
+  finally { button.disabled = false; }
+});
 setupDiscovery();
 setupSubscriptions();
 if (demoMode) {
@@ -629,17 +967,19 @@ if (demoMode) {
   document.querySelector('#connection-status')!.textContent = 'PUBLIC · LOCAL SAMPLE';
 }
 
-window.__BFEED__ = {
-  settings, getItems: () => items, setCount: async (count) => { const previousCount = mesh?.count || 0; settings.count = count; await ensureCount(count); rebuild({ data: false, positions: false, rings: false, camera: false, tilesFrom: Math.min(previousCount, count) }); pane.refresh(); }, openMedia, getDrawCalls: () => renderer.info.render.calls, getFrameCount: () => framesRendered, getRendererMemory: () => ({ geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures }),
+pane.on('change', () => { localStorage.setItem('bfeed-playground-settings', JSON.stringify(settings)); wakeRenderer(); });
+if (import.meta.env.DEV || demoMode || perfMode) window.__BFEED__ = {
+  settings, getItems: () => items, setCount: async (count) => { const previousCount = mesh?.count || 0; settings.count = count; await ensureCount(count); rebuild({ data: false, positions: false, rings: false, camera: false, tilesFrom: Math.min(previousCount, count) }); renderEntriesList(); pane.refresh(); }, openMedia, closeMedia, getWindowIds: () => [...detailWindows.keys()], getSelectedIds: () => [...selectedIds], getSelectionFlag: (index) => (mesh?.geometry.getAttribute('itemSelected') as THREE.InstancedBufferAttribute | undefined)?.getX(index) ?? 0, getViewMode: () => viewMode, getCardWorldQuaternion: (index) => { if (!mesh || index < 0 || index >= mesh.count) return null; const matrix = new THREE.Matrix4(); mesh.getMatrixAt(index, matrix); mesh.updateMatrixWorld(true); matrix.premultiply(mesh.matrixWorld); return new THREE.Quaternion().setFromRotationMatrix(matrix).toArray(); }, getDrawCalls: () => renderer.info.render.calls, getFrameCount: () => framesRendered, getFrameStats: () => { const values = Array.from(frameIntervalSamples.subarray(0, frameIntervalCount)).sort((a, b) => a - b); return { samples: values.length, medianMs: values.length ? values[Math.floor((values.length - 1) / 2)] : 0, p95Ms: values.length ? values[Math.min(values.length - 1, Math.ceil(values.length * .95) - 1)] : 0 }; }, getRendererMemory: () => ({ geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures }),
   getOrbitState: () => ({ x: orbitGroup.rotation.x, y: orbitGroup.rotation.y, cameraX: camera.position.x, cameraY: camera.position.y, cameraZ: camera.position.z }),
   getItemScreenPoint: (index) => {
     if (!mesh || index < 0 || index >= mesh.count) return null;
-    const point = projectItem(index)?.center; return point ? { x: point.x, y: point.y } : null;
+    const point = projectItem(index); return point ? { x: point.centerX, y: point.centerY } : null;
   },
+  getItemBounds: (index) => { if (!mesh || index < 0 || index >= mesh.count) return null; const bounds = projectItem(index); return bounds ? { left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom } : null; },
 };
 
 async function init() {
-  try { await refreshChannels(); const result = await api<{ connected: boolean; username: string }>('/status'); if (!demoMode) document.querySelector('#connection-status')!.textContent = `MINIFLUX · ${result.username}`; await loadEntries(true); }
+  try { await refreshChannels(); await refreshFeedFilter(); const result = await api<{ connected: boolean; username: string }>('/status'); if (!demoMode) document.querySelector('#connection-status')!.textContent = `MINIFLUX · ${result.username}`; await loadEntries(true); }
   catch (error) { document.querySelector('#connection-status')!.textContent = 'MINIFLUX · OFFLINE'; document.querySelector<HTMLElement>('#scene-loading')!.hidden = false; document.querySelector<HTMLElement>('#scene-loading')!.textContent = 'Minifluxに接続できません。Docker ComposeとAPIキーを確認してください。'; notify((error as Error).message); }
 }
 

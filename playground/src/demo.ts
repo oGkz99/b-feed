@@ -37,7 +37,7 @@ const audioSample = wavUrl();
 const entries: FeedItem[] = Array.from({ length: 64 }, (_, index) => {
   const kind = kinds[index % kinds.length]; const title = titles[index % titles.length]; const category = channels[index % channels.length];
   return {
-    id: String(index + 1), title, url: `#demo/${index + 1}`, content: `B-feed公開デモ用の合成コンテンツです。\n\n${title} — 文化の断片に、まず触れてみる。`, summary: `これは公開デモ用に生成したサンプルです。実際の購読データや外部コンテンツは含みません。${title}`,
+    id: String(index + 1), title, url: `#demo/${index + 1}`, summary: `これは公開デモ用に生成したサンプルです。実際の購読データや外部コンテンツは含みません。${title}`,
     publishedAt: new Date(Date.UTC(2000 + index % 27, index % 12, index % 27 + 1)).toISOString(), status: 'unread', starred: false, tags: ['sample', category.title],
     feedId: 1, feedTitle: 'B-feed Demo Archive', feedUrl: '#demo-feed', channelId: category.id, channelTitle: category.title, kind,
     enclosures: kind === 'AUDIO' ? [{ url: audioSample, mime_type: 'audio/wav' }] : [], thumbnail: thumbnail(index, title),
@@ -53,11 +53,26 @@ export async function demoRequest<T>(path: string, init?: RequestInit): Promise<
   if (pathname === '/feeds') return feeds as T;
   if (pathname === '/entries' && method === 'GET') {
     const categoryId = params.get('category_id'); const search = (params.get('search') || '').toLocaleLowerCase();
-    const filtered = entries.filter((entry) => (!categoryId || entry.channelId === Number(categoryId)) && (!search || `${entry.title} ${entry.summary}`.toLocaleLowerCase().includes(search)));
+    const feedId = params.get('feed_id');
+    const status = params.get('status') || 'all';
+    const filtered = entries.filter((entry) => (!categoryId || entry.channelId === Number(categoryId)) && (!feedId || entry.feedId === Number(feedId)) && (!search || `${entry.title} ${entry.summary}`.toLocaleLowerCase().includes(search))
+      && (status === 'all' || status === 'starred' ? status !== 'starred' || entry.starred : entry.status === status));
     const offset = Number(params.get('offset') || 0); const limit = Number(params.get('limit') || 80); const items = filtered.slice(offset, offset + limit);
     return { items, total: filtered.length, offset, limit, hasMore: offset + items.length < filtered.length } satisfies EntryPage as T;
   }
-  if (pathname === '/random') return entries[Math.floor(Math.random() * entries.length)] as T;
+  if (pathname === '/random') {
+    const feedId = params.get('feed_id'); const categoryId = params.get('category_id'); const search = (params.get('search') || '').toLocaleLowerCase(); const status = params.get('status') || 'all';
+    const filtered = entries.filter((entry) => (!feedId || entry.feedId === Number(feedId)) && (!categoryId || entry.channelId === Number(categoryId))
+      && (!search || `${entry.title} ${entry.summary}`.toLocaleLowerCase().includes(search))
+      && (status === 'all' || status === 'starred' ? status !== 'starred' || entry.starred : entry.status === status));
+    if (!filtered.length) throw new Error('この条件の記事はありません');
+    return filtered[Math.floor(Math.random() * filtered.length)] as T;
+  }
+  if (/^\/entries\/\d+$/.test(pathname) && method === 'PATCH') {
+    const id = pathname.split('/').at(-1); const entry = entries.find((item) => item.id === id); if (entry && init?.body) Object.assign(entry, JSON.parse(String(init.body)));
+    return { ok: true } as T;
+  }
+  if (pathname === '/refresh') return { ok: true } as T;
   if (/^\/entries\/\d+\/read$/.test(pathname) && method === 'PUT') return { ok: true } as T;
   throw new Error('この操作は公開デモでは利用できません');
 }

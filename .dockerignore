@@ -1,0 +1,14 @@
+.git
+.venv
+__pycache__
+.pytest_cache
+.env
+.env.*
+!.env.example
+data
+backups
+playground/node_modules
+playground/dist
+playground/test-results
+playground/playwright-report
+tests

@@ -1,0 +1,194 @@
+import { expect, test } from '@playwright/test';
+import type { Harness } from '../src/main';
+
+declare global { interface Window { __BFEED__?: Harness } }
+
+test.beforeEach(async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto('/b-feed/');
+  await expect(page.locator('#object-count')).toContainText('64 / 64');
+});
+
+test('ドラッグ後も記事面は同じ向きを保ち、カメラは固定される', async ({ page }) => {
+  const before = await page.evaluate(() => ({ state: window.__BFEED__!.getOrbitState(), pose: window.__BFEED__!.getCardWorldQuaternion(0) }));
+  const scene = await page.locator('#scene canvas').boundingBox();
+  if (!scene) throw new Error('探索キャンバスが見つかりません');
+  await page.mouse.move(scene.x + 90, scene.y + 170); await page.mouse.down();
+  await page.mouse.move(scene.x + 210, scene.y + 170, { steps: 6 }); await page.mouse.up();
+  await page.waitForTimeout(160);
+  const after = await page.evaluate(() => ({ state: window.__BFEED__!.getOrbitState(), pose: window.__BFEED__!.getCardWorldQuaternion(0) }));
+  expect(after.state.y).not.toBeCloseTo(before.state.y, 3);
+  expect(after.state.x).toBe(0);
+  expect(after.state.cameraX).toBe(before.state.cameraX);
+  expect(after.state.cameraY).toBe(before.state.cameraY);
+  expect(after.state.cameraZ).toBe(before.state.cameraZ);
+  expect(after.pose).toEqual(before.pose);
+});
+
+test('表示形状の外接矩形でも選択できる', async ({ page }) => {
+  const target = await page.evaluate(() => {
+    const harness = window.__BFEED__!; const items = harness.getItems();
+    for (let index = 0; index < items.length; index++) {
+      if (items[index].kind !== 'AUDIO') continue;
+      const bounds = harness.getItemBounds(index); if (!bounds) continue;
+      const x = bounds.right - 2; const y = bounds.top + 2;
+      if (x < 10 || y < 80 || x > innerWidth - 10 || y > innerHeight - 10) continue;
+      const conflicts = items.some((_, other) => {
+        if (other === index) return false;
+        const b = harness.getItemBounds(other); if (!b) return false;
+        const width = Math.max(44, b.right - b.left + 12); const height = Math.max(44, b.bottom - b.top + 12);
+        return Math.abs(x - (b.left + b.right) / 2) <= width / 2 && Math.abs(y - (b.top + b.bottom) / 2) <= height / 2;
+      });
+      if (!conflicts) return { index, id: items[index].id, x, y };
+    }
+    return null;
+  });
+  expect(target).not.toBeNull();
+  await page.mouse.click(target!.x, target!.y);
+  await expect(page.locator(`.player[data-entry-id="${target!.id}"]`)).toBeVisible();
+});
+
+test('三つの詳細窓を並べ、前面化・移動・個別終了と選択表示を保つ', async ({ page }) => {
+  const open = (index: number) => page.evaluate((value) => window.__BFEED__!.openMedia(value), index);
+  await open(3); await open(7); await open(11);
+  const windows = page.locator('.player[role="dialog"]'); await expect(windows).toHaveCount(3);
+  const rects = await windows.evaluateAll((panels) => panels.map((panel) => {
+    const { left, top, right, bottom } = panel.getBoundingClientRect(); return { left, top, right, bottom };
+  }));
+  for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) {
+    const separated = rects[i].right <= rects[j].left + 1 || rects[j].right <= rects[i].left + 1 || rects[i].bottom <= rects[j].top + 1 || rects[j].bottom <= rects[i].top + 1;
+    expect(separated).toBe(true);
+  }
+  const ids = await page.evaluate(() => window.__BFEED__!.getItems().filter((_, index) => [3, 7, 11].includes(index)).map((item) => item.id));
+  expect((await page.evaluate(() => window.__BFEED__!.getSelectedIds())).sort()).toEqual([...ids].sort());
+
+  const first = page.locator(`.player[data-entry-id="${ids[0]}"]`);
+  const second = page.locator(`.player[data-entry-id="${ids[1]}"]`);
+  expect(await page.evaluate((id) => { const h = window.__BFEED__!; return h.getSelectionFlag(h.getItems().findIndex((item) => item.id === id)); }, ids[0])).toBe(1);
+  const oldZ = Number(await second.evaluate((panel) => getComputedStyle(panel).zIndex));
+  await open(7);
+  expect(Number(await second.evaluate((panel) => getComputedStyle(panel).zIndex))).toBeGreaterThan(oldZ);
+  const heading = first.locator('.player-drag-handle'); const start = await heading.boundingBox();
+  if (!start) throw new Error('タイトルバーが見つかりません');
+  await page.mouse.move(start.x + 30, start.y + 20); await page.mouse.down();
+  await page.mouse.move(start.x + 90, start.y + 55, { steps: 5 }); await page.mouse.up();
+  await expect.poll(async () => (await first.boundingBox())!.x).toBeGreaterThan(start.x + 30);
+  await first.getByRole('button', { name: /を閉じる/ }).click(); await expect(first).toHaveCount(0);
+  await expect(windows).toHaveCount(2);
+  expect(await page.evaluate((id) => { const h = window.__BFEED__!; return h.getSelectionFlag(h.getItems().findIndex((item) => item.id === id)); }, ids[0])).toBe(0);
+  expect(await page.evaluate(() => window.__BFEED__!.getSelectedIds())).toEqual(expect.arrayContaining(ids.slice(1)));
+  expect(await page.evaluate(() => window.__BFEED__!.getSelectedIds())).not.toContain(ids[0]);
+});
+
+test('詳細窓は83msの段階的な開閉アニメーションを使う', async ({ page }) => {
+  const opening = await page.evaluate(() => {
+    const harness = window.__BFEED__!;
+    harness.openMedia(0);
+    const panel = document.querySelector<HTMLElement>('.player');
+    if (!panel) throw new Error('詳細ウィンドウが作成されませんでした');
+    return { duration: getComputedStyle(panel).animationDuration, steps: getComputedStyle(panel).animationTimingFunction };
+  });
+  expect(opening.duration).toBe('0.083s');
+  expect(opening.steps).toContain('steps');
+  await expect(page.locator('.player-opening')).toHaveCount(0);
+  const closing = await page.evaluate(() => {
+    const harness = window.__BFEED__!;
+    const panel = document.querySelector<HTMLElement>('.player');
+    if (!panel) throw new Error('詳細ウィンドウが開いたままになりませんでした');
+    const id = panel.dataset.entryId!;
+    harness.closeMedia(id);
+    return { duration: getComputedStyle(panel).animationDuration, steps: getComputedStyle(panel).animationTimingFunction };
+  });
+  expect(closing.duration).toBe('0.083s');
+  expect(closing.steps).toContain('steps');
+  await expect(page.locator('.player')).toHaveCount(0);
+});
+
+test('一覧表示は3D描画を止め、お気に入りと既読フィルターを使える', async ({ page }) => {
+  await page.getByRole('button', { name: '一覧表示' }).click();
+  await expect(page.locator('#entries-list')).toBeVisible();
+  expect(await page.evaluate(() => window.__BFEED__!.getViewMode())).toBe('list');
+  const frameCount = await page.evaluate(() => window.__BFEED__!.getFrameCount());
+  await page.waitForTimeout(250);
+  expect(await page.evaluate(() => window.__BFEED__!.getFrameCount())).toBe(frameCount);
+  const firstRow = page.locator('.entry-list-row').first();
+  await firstRow.getByRole('button', { name: /お気に入りにする/ }).click();
+  await expect(firstRow.getByRole('button', { name: /お気に入りを外す/ })).toBeVisible();
+  await page.locator('#entry-status').selectOption('starred');
+  await expect(page.locator('.entry-list-row')).toHaveCount(1);
+  await page.getByRole('button', { name: '3Dで探索' }).click();
+  expect(await page.evaluate(() => window.__BFEED__!.getViewMode())).toBe('orbit');
+  await expect.poll(() => page.evaluate(() => window.__BFEED__!.getFrameCount())).toBeGreaterThan(frameCount);
+});
+
+test('選択を閉じると強調を解除し、メディア資源を片付ける', async ({ page }) => {
+  const index = await page.evaluate(() => window.__BFEED__!.getItems().findIndex((item) => item.kind === 'AUDIO'));
+  expect(index).toBeGreaterThanOrEqual(0);
+  await page.evaluate((value) => window.__BFEED__!.openMedia(value), index);
+  const id = await page.evaluate((value) => window.__BFEED__!.getItems()[value].id, index);
+  await expect(page.locator(`.player[data-entry-id="${id}"] audio`)).toBeVisible();
+  expect(await page.evaluate(() => window.__BFEED__!.getSelectedIds())).toContain(id);
+  await page.locator(`.player[data-entry-id="${id}"]`).getByRole('button', { name: /を閉じる/ }).click();
+  await expect(page.locator(`.player[data-entry-id="${id}"]`)).toHaveCount(0);
+  expect(await page.evaluate(() => window.__BFEED__!.getSelectedIds())).not.toContain(id);
+  expect(await page.locator('audio').count()).toBe(0);
+});
+
+test('フィード由来の要約をHTMLとして実行しない', async ({ page }) => {
+  const index = await page.evaluate(() => {
+    const h = window.__BFEED__!; const article = h.getItems().findIndex((item) => item.kind === 'ARTICLE');
+    h.getItems()[article].summary = '<img src=x onerror="window.__bfeedXss = true"> <script>window.__bfeedXss = true</script>';
+    h.openMedia(article); return article;
+  });
+  const preview = page.locator(`.player[data-entry-id="${await page.evaluate((value) => window.__BFEED__!.getItems()[value].id, index)}"] .article-preview`);
+  await expect(preview).toContainText('onerror');
+  await expect(preview.locator('img,script')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as Window & { __bfeedXss?: boolean }).__bfeedXss)).not.toBe(true);
+});
+
+test('内部ネットワークの音声URLは記事を開いても読み込まない', async ({ page }) => {
+  const index = await page.evaluate(() => {
+    const harness = window.__BFEED__!;
+    const audio = harness.getItems().findIndex((item) => item.kind === 'AUDIO');
+    harness.getItems()[audio].enclosures = [{ url: 'http://127.0.0.1:9/private.mp3', mime_type: 'audio/mpeg' }];
+    harness.openMedia(audio);
+    return audio;
+  });
+  expect(index).toBeGreaterThanOrEqual(0);
+  const id = await page.evaluate((value) => window.__BFEED__!.getItems()[value].id, index);
+  const content = page.locator(`.player[data-entry-id="${id}"] .player-content`);
+  await expect(content).toBeVisible();
+  await expect(content.locator('audio,video,iframe')).toHaveCount(0);
+});
+
+test('静止設定では描画を停止し、低負荷設定と操作で再開する', async ({ page }) => {
+  await page.evaluate(() => {
+    const settings = window.__BFEED__!.settings; settings.speed = 0; settings.float = 0;
+    window.dispatchEvent(new Event('focus'));
+  });
+  await page.waitForTimeout(500);
+  const settled = await page.evaluate(() => window.__BFEED__!.getFrameCount());
+  await page.waitForTimeout(250);
+  expect(await page.evaluate(() => window.__BFEED__!.getFrameCount())).toBe(settled);
+  await page.getByRole('button', { name: /低負荷モード/ }).click();
+  const lowPower = await page.evaluate(() => ({ fps: window.__BFEED__!.settings.fpsCap, scale: window.__BFEED__!.settings.renderScale }));
+  expect(lowPower.fps).toBe(10); expect(lowPower.scale).toBeCloseTo(.35, 2);
+  await page.evaluate(() => { window.__BFEED__!.settings.speed = .22; window.dispatchEvent(new Event('focus')); });
+  await expect.poll(() => page.evaluate(() => window.__BFEED__!.getFrameCount())).toBeGreaterThan(settled);
+});
+
+test('ブラウザウィンドウが非フォーカスなら描画を止め、復帰時に再開する', async ({ page }) => {
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => false });
+    window.dispatchEvent(new Event('blur'));
+  });
+  await page.waitForTimeout(120);
+  const stopped = await page.evaluate(() => window.__BFEED__!.getFrameCount());
+  await page.waitForTimeout(250);
+  expect(await page.evaluate(() => window.__BFEED__!.getFrameCount())).toBe(stopped);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => true });
+    window.dispatchEvent(new Event('focus'));
+  });
+  await expect.poll(() => page.evaluate(() => window.__BFEED__!.getFrameCount())).toBeGreaterThan(stopped);
+});

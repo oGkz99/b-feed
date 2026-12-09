@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { Harness } from '../src/main';
+import type { FeedSubscription } from '../src/api';
 
 declare global { interface Window { __BFEED__?: Harness } }
 
@@ -8,7 +9,7 @@ function makeEntry(index: number) {
   const mime = kind === 'VIDEO' ? 'video/mp4' : kind === 'AUDIO' ? 'audio/mpeg' : '';
   return {
     id: String(index + 1), title: `文化作品 ${index + 1}`, url: kind === 'VIDEO' ? 'https://youtu.be/abcdefghijk' : `https://example.org/works/${index + 1}`,
-    content: `<p>合成データ ${index + 1}</p>`, summary: `合成データ ${index + 1}`, publishedAt: '2026-12-01T12:00:00Z',
+    summary: `合成データ ${index + 1}`, publishedAt: '2026-12-01T12:00:00Z',
     status: 'unread' as const, starred: false, tags: ['test'], feedId: 1, feedTitle: 'Example Feed', feedUrl: 'https://example.org/feed.xml',
     channelId: index % 2 ? 2 : 1, channelTitle: index % 2 ? '音楽' : '美術', kind,
     enclosures: mime ? [{ url: kind === 'VIDEO' ? 'https://cdn.example.org/sample.mp4' : 'https://cdn.example.org/sample.mp3', mime_type: mime }] : [],
@@ -18,20 +19,28 @@ function makeEntry(index: number) {
 
 async function stubApi(page: Page) {
   let lastCategory = '';
+  let lastFeed = '';
+  let randomFeed = '';
   let lastSearch = '';
-  let subscriptions = [{ id: 1, title: 'Example Feed', feedUrl: 'https://example.org/feed.xml', siteUrl: 'https://example.org/', disabled: false, category: null }];
+  let subscriptions: FeedSubscription[] = [
+    { id: 1, title: 'Example Feed', feedUrl: 'https://example.org/feed.xml', siteUrl: 'https://example.org/', disabled: false, category: null },
+    { id: 2, title: 'Other Feed', feedUrl: 'https://other.example.org/feed.xml', siteUrl: 'https://other.example.org/', disabled: false, category: null },
+  ];
   await page.route('**/api/**', async (route) => {
     const request = route.request(); const url = new URL(request.url()); const path = url.pathname;
     if (path === '/api/status') return route.fulfill({ json: { connected: true, username: 'test' } });
     if (path === '/api/channels') return route.fulfill({ json: { channels: [{ id: 1, title: '美術', count: 80 }, { id: 2, title: '音楽', count: 60 }] } });
     if (path === '/api/entries' && request.method() === 'GET') {
-      lastCategory = url.searchParams.get('category_id') || ''; lastSearch = url.searchParams.get('search') || '';
+      lastCategory = url.searchParams.get('category_id') || ''; lastFeed = url.searchParams.get('feed_id') || ''; lastSearch = url.searchParams.get('search') || '';
       const offset = Number(url.searchParams.get('offset') || 0); const limit = Number(url.searchParams.get('limit') || 80);
       const rows = Array.from({ length: 600 }, (_, index) => makeEntry(index)); const selected = rows.slice(offset, offset + limit);
       return route.fulfill({ json: { items: selected, total: rows.length, offset, limit, hasMore: offset + selected.length < rows.length } });
     }
-    if (path === '/api/random') return route.fulfill({ json: makeEntry(536) });
+    if (path === '/api/random') { randomFeed = url.searchParams.get('feed_id') || ''; return route.fulfill({ json: makeEntry(536) }); }
     if (path.endsWith('/read')) return route.fulfill({ json: { ok: true } });
+    if (request.method() === 'PATCH' && path.match(/^\/api\/entries\/\d+$/)) return route.fulfill({ json: { ok: true } });
+    if (path === '/api/refresh' || path.match(/^\/api\/feeds\/\d+\/refresh$/)) return route.fulfill({ json: { ok: true } });
+    if (path === '/api/discover' && request.method() === 'POST') return route.fulfill({ json: { feeds: [{ url: 'https://new.example.org/feed.xml', title: 'Added Feed' }] } });
     if (path === '/api/discord/analyze') return route.fulfill({ json: { messageCount: 1, interestTerms: ['美術', 'animation'], sourceChannels: [{ name: '作品', count: 1 }], candidates: [{ url: 'https://example.org/', host: 'example.org', hits: 2, channel: '美術' }] } });
     if (path === '/api/discover/batch') {
       const body = request.postDataJSON() as { urls: string[] };
@@ -49,13 +58,19 @@ async function stubApi(page: Page) {
       subscriptions = subscriptions.map((feed) => feed.id === id ? { ...feed, disabled: body.disabled } : feed);
       return route.fulfill({ json: subscriptions.find((feed) => feed.id === id) });
     }
+    if (path.match(/^\/api\/feeds\/\d+\/category$/) && request.method() === 'PUT') {
+      const id = Number(path.split('/')[3]); const body = request.postDataJSON() as { category_id: number };
+      const category = [{ id: 1, title: '美術' }, { id: 2, title: '音楽' }].find((item) => item.id === body.category_id) || null;
+      subscriptions = subscriptions.map((feed) => feed.id === id ? { ...feed, category } : feed);
+      return route.fulfill({ json: subscriptions.find((feed) => feed.id === id) });
+    }
     if (path === '/api/categories' && request.method() === 'GET') return route.fulfill({ json: { channels: [{ id: 1, title: '美術', count: 80 }, { id: 2, title: '音楽', count: 60 }] } });
     if (path === '/api/categories' && request.method() === 'POST') return route.fulfill({ json: { id: 3, title: '新チャンネル' } });
     if (path === '/api/opml' && request.method() === 'POST') return route.fulfill({ json: { message: 'ok', created: 1 } });
     if (path === '/api/entries/540/thumbnail') return route.fulfill({ status: 404 });
     return route.fulfill({ status: 404, json: { detail: 'not mocked' } });
   });
-  return { category: () => lastCategory, search: () => lastSearch };
+  return { category: () => lastCategory, feed: () => lastFeed, randomFeed: () => randomFeed, search: () => lastSearch };
 }
 
 test('100件と500件を3D描画し、起動時間とFPSを記録する', async ({ page }) => {
@@ -67,15 +82,16 @@ test('100件と500件を3D描画し、起動時間とFPSを記録する', async 
   const measureWindow = async () => {
     const cpuBefore = await cdp.send('Performance.getMetrics');
     const measured = await page.evaluate(async () => {
-      const harness = window.__BFEED__!; const start = performance.now(); let last = start; let frames = 0; const intervals: number[] = [];
-      await new Promise<void>((resolve) => { const tick = (time: number) => { frames++; intervals.push(time - last); last = time; if (time - start < 1200) requestAnimationFrame(tick); else resolve(); }; requestAnimationFrame(tick); });
+      const harness = window.__BFEED__!; const start = performance.now(); const startFrames = harness.getFrameCount(); let last = start; const intervals: number[] = [];
+      await new Promise<void>((resolve) => { const tick = (time: number) => { intervals.push(time - last); last = time; if (time - start < 1200) requestAnimationFrame(tick); else resolve(); }; requestAnimationFrame(tick); });
+      const elapsed = performance.now() - start; const appFrames = harness.getFrameCount() - startFrames;
       intervals.splice(0, 2); intervals.sort((a, b) => a - b);
       const canvas = document.querySelector<HTMLCanvasElement>('canvas[aria-label="Animated orbital thumbnails"]')!;
       const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
       const debug = gl?.getExtension('WEBGL_debug_renderer_info');
       const renderer = debug && gl ? String(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL)) : 'unknown';
       const memory = performance as Performance & { memory?: { usedJSHeapSize: number } };
-      return { renderer, count: harness.getItems().length, averageFps: Math.round(frames / 1.2), p95FrameMs: Math.round((intervals[Math.floor(intervals.length * .95)] || 0) * 100) / 100, drawCalls: harness.getDrawCalls(), gpuGeometries: harness.getRendererMemory(), jsHeapBytes: memory.memory?.usedJSHeapSize || null };
+      return { renderer, count: harness.getItems().length, appFps: Math.round(appFrames * 1000 / elapsed), appFrameStats: harness.getFrameStats(), browserRafP95Ms: Math.round((intervals[Math.floor(intervals.length * .95)] || 0) * 100) / 100, drawCalls: harness.getDrawCalls(), gpuGeometries: harness.getRendererMemory(), jsHeapBytes: memory.memory?.usedJSHeapSize || null };
     });
     const cpuAfter = await cdp.send('Performance.getMetrics');
     return {
@@ -105,17 +121,22 @@ test('チャンネル・検索・ランダム探索とメディア表示を操�
   const requests = await stubApi(page); await page.goto('/');
   await expect(page.locator('#object-count')).toContainText('100');
   await page.getByRole('button', { name: '音楽' }).click(); await expect.poll(requests.category).toBe('2');
+  await page.getByRole('combobox', { name: '購読先' }).selectOption('1'); await expect.poll(requests.feed).toBe('1');
   await page.locator('#search').fill('animation'); await page.locator('#search').press('Enter'); await expect.poll(requests.search).toBe('animation');
-  await page.getByRole('button', { name: /ランダム探索/ }).click(); await expect(page.locator('#focus-title')).toHaveText('文化作品 537');
-  await page.evaluate(() => window.__BFEED__!.openMedia(0)); await expect(page.locator('#player')).toBeVisible();
-  await expect(page.locator('#player-kind')).toHaveText('VIDEO'); await expect(page.locator('#player video')).toBeVisible();
-  await page.getByRole('button', { name: '閉じる' }).click(); await expect(page.locator('#player')).toBeHidden();
-  await page.evaluate(() => { window.__BFEED__!.getItems()[0].enclosures = []; window.__BFEED__!.openMedia(0); });
-  await expect(page.locator('#player iframe')).toBeVisible();
-  await page.getByRole('button', { name: '閉じる' }).click();
-  await page.evaluate(() => window.__BFEED__!.openMedia(2)); await expect(page.locator('#player audio')).toBeVisible();
-  await page.getByRole('button', { name: '閉じる' }).click();
-  await page.evaluate(() => window.__BFEED__!.openMedia(3)); await expect(page.locator('#player img')).toBeVisible();
+  await page.getByRole('button', { name: /ランダム探索/ }).click(); await expect(page.locator('#focus-title')).toHaveText('文化作品 537'); await expect.poll(requests.randomFeed).toBe('1');
+  const video = await page.evaluate(() => ({ index: window.__BFEED__!.getItems().findIndex((item) => item.kind === 'VIDEO'), id: window.__BFEED__!.getItems().find((item) => item.kind === 'VIDEO')!.id }));
+  await page.evaluate((index) => window.__BFEED__!.openMedia(index), video.index);
+  let player = page.locator(`.player[data-entry-id="${video.id}"]`);
+  await expect(player).toBeVisible(); await expect(player.locator('video')).toBeVisible();
+  await player.getByRole('button', { name: /を閉じる/ }).click(); await expect(player).toHaveCount(0);
+  await page.evaluate((index) => { window.__BFEED__!.getItems()[index].enclosures = []; window.__BFEED__!.openMedia(index); }, video.index);
+  player = page.locator(`.player[data-entry-id="${video.id}"]`);
+  await expect(player.locator('iframe')).toBeVisible();
+  await player.getByRole('button', { name: /を閉じる/ }).click(); await expect(player).toHaveCount(0);
+  const mediaIndices = await page.evaluate(() => ({ audio: window.__BFEED__!.getItems().findIndex((item) => item.kind === 'AUDIO'), image: window.__BFEED__!.getItems().findIndex((item) => item.kind === 'IMAGE') }));
+  await page.evaluate((index) => window.__BFEED__!.openMedia(index), mediaIndices.audio); await expect(page.locator('.player audio')).toBeVisible();
+  await page.locator('.player').last().getByRole('button', { name: /を閉じる/ }).click();
+  await page.evaluate((index) => window.__BFEED__!.openMedia(index), mediaIndices.image); await expect(page.locator('.player img')).toBeVisible();
 });
 
 test('追加読み込みで表示枠を広げ、500件後も次の蓄積記事へ進める', async ({ page }) => {
@@ -145,6 +166,8 @@ test('RSS購読を画面から追加・停止・再開できる', async ({ page 
   await page.locator('#subscription-url').fill('https://added.example.org/feed.xml');
   await page.locator('#subscription-form button[type=submit]').click();
   await expect(page.locator('#subscription-list')).toContainText('Added Feed');
+  await page.getByRole('combobox', { name: 'チャンネル: Example Feed' }).selectOption('2');
+  await expect(page.locator('#subscription-list')).toContainText('音楽');
   await page.getByRole('button', { name: '購読停止: Example Feed' }).click();
   await expect(page.locator('#subscription-list')).toContainText('停止中');
   await page.getByRole('button', { name: '再開: Example Feed' }).click();
@@ -163,11 +186,11 @@ test('横ドラッグは軌道群だけを一軸回転し、誤クリックせ�
   expect(point).not.toBeNull();
   const cameraBefore = await page.evaluate(() => window.__BFEED__!.getOrbitState());
   await page.mouse.move(point!.x, point!.y); await page.mouse.down(); await page.mouse.move(point!.x + 90, point!.y, { steps: 5 }); await page.mouse.up();
-  await page.waitForTimeout(80); await expect(page.locator('#player')).toBeHidden();
+  await page.waitForTimeout(100); await expect(page.locator('.player')).toHaveCount(0);
   const after = await page.evaluate(() => window.__BFEED__!.getOrbitState());
   expect(after.y).not.toBeCloseTo(cameraBefore.y, 3); expect(after.x).toBe(0); expect(after.cameraX).toBe(cameraBefore.cameraX); expect(after.cameraY).toBe(cameraBefore.cameraY); expect(after.cameraZ).toBe(cameraBefore.cameraZ);
   const clickPoint = await page.evaluate(() => window.__BFEED__!.getItemScreenPoint(0)); expect(clickPoint).not.toBeNull();
-  const started = performance.now(); await page.mouse.click(clickPoint!.x, clickPoint!.y); await expect(page.locator('#player')).toBeVisible();
+  const started = performance.now(); await page.mouse.click(clickPoint!.x, clickPoint!.y); await expect(page.locator('.player')).toHaveCount(1);
   expect(performance.now() - started).toBeLessThan(300);
 });
 

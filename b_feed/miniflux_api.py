@@ -36,10 +36,14 @@ class MinifluxClient:
             return response.json()
         return response.content
 
-    def random_entry(self, category_id=None, search=None, choose=secrets.randbelow):
-        params = {"status": ["read", "unread"], "order": "id", "direction": "desc", "limit": 1, "offset": 0}
+    def random_entry(self, category_id=None, search=None, choose=secrets.randbelow, status="all", feed_id=None):
+        params = {"status": status if status in {"read", "unread"} else ["read", "unread"], "order": "id", "direction": "desc", "limit": 1, "offset": 0}
+        if status == "starred":
+            params["starred"] = "true"
         if category_id is not None:
             params["category_id"] = category_id
+        if feed_id is not None:
+            params["feed_id"] = feed_id
         if search:
             params["search"] = search
         first = self.request("GET", "entries/ids", params=params)

@@ -10,7 +10,9 @@
     "build": "tsc --noEmit && vite build",
     "build:demo": "tsc --noEmit && vite build --mode demo",
     "test": "playwright test",
-    "test:demo": "playwright test --config playwright.demo.config.ts"
+    "test:demo": "playwright test --config playwright.demo.config.ts",
+    "perf:tabs": "node perf/tabs.mjs",
+    "test:next": "playwright test --config playwright.next.config.ts"
   },
   "dependencies": {
     "@tweakpane/core": "^2.0.5",
