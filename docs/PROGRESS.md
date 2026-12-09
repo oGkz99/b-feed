@@ -12,7 +12,7 @@
 | 4. 詳細窓 | 完了。開閉83ms・5段階、狭い画面、メディアと記事表示を確認。 |
 | 5. マルチウィンドウ | 完了。3窓、配置、前面化、移動、個別終了、音声停止を確認。 |
 | 6. クリック判定 | 完了。投影外接矩形、重なり時の奥行き優先、ドラッグ誤クリック抑制、応答時間を検証。 |
-| 7. 個人用RSS運用 | ローカル運用完了。隔離したMinifluxで実RSSの購読から閲覧・既読・停止・再開まで検証。本番Compose更新とtailnet HTTPS応答も確認。GitHub Pagesの再デプロイと公開URL確認が残る。 |
+| 7. 個人用RSS運用 | 完了。隔離したMinifluxで実RSSの購読から閲覧・既読・停止・再開まで検証。本番Composeとtailnet HTTPSを確認し、GitHub Pagesを再デプロイして公開URLでも検証した。Windows/WSLの完全再起動だけは未実施。 |
 
 ### 今回の実装・検証
 
@@ -31,7 +31,7 @@
 - 計測はPlaywright Chromium/SwiftShaderが中心。Windows RTX 5070のrendererは識別できたが、前面描画を成立させられず、物理GPU使用率・電力・OS全体の資源消費や別アプリ競合は未検証。Windows/WSL完全再起動も未実施。自動起動設定はsystemd user serviceがenabled/active、WindowsスタートアップとDocker Desktopの設定を確認済み。
 - Tailscale Serveはtailnet内HTTPSのみで、Funnelを使わない。tailnet共有時の端末限定ACLと完全再起動後のアクセスは人間が確認する項目としてREADMEに残した。
 - 最新の内部計測APIは専用Vite `perf` モードだけで公開し、通常の本番ビルドには含めない。公開デモは合成データのみで、個人データや個人URLを含めない。
-- GitHub Pagesは既存の合成デモだけを維持する。今回差分の公開監査後にpushし、Actionsのビルド・テスト・deployと公開URLを最終確認する。
+- GitHub Pagesは既存の合成デモだけを維持。コミット`148ee82`のActions run [48372082264](https://github.com/oGkz99/b-feed/actions/runs/48372082264) はbuild/test/deployすべて成功。公開URLで64件の合成サンプル、ランダム選択、詳細表示、一覧表示を確認し、API通信0件・ページエラー0件。
 
 ## 実装再開前の準備段階（2026-12-10、当時の記録）
 
