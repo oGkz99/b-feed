@@ -150,6 +150,20 @@ test('追加読み込みで表示枠を広げ、500件後も次の蓄積記事�
   await expect.poll(() => page.evaluate(() => window.__BFEED__!.getItems()[0].id)).toBe('101');
 });
 
+test('キャンバスのホイールで拡大縮小し、表示数は変えない', async ({ page }) => {
+  await stubApi(page); await page.goto('/'); await expect(page.locator('#object-count')).toContainText('100 / 600');
+  const before = await page.evaluate(() => window.__BFEED__!.settings.cameraDistance);
+  const bounds = await page.locator('#scene canvas').boundingBox(); expect(bounds).not.toBeNull();
+  await page.mouse.move(bounds!.x + bounds!.width * .35, bounds!.y + bounds!.height * .7);
+  await page.mouse.wheel(0, 120);
+  await expect.poll(() => page.evaluate(() => window.__BFEED__!.settings.cameraDistance)).toBeGreaterThan(before);
+  const zoomedOut = await page.evaluate(() => window.__BFEED__!.settings.cameraDistance);
+  await page.mouse.wheel(0, -120);
+  await expect.poll(() => page.evaluate(() => window.__BFEED__!.settings.cameraDistance)).toBeLessThan(zoomedOut);
+  expect(await page.evaluate(() => window.__BFEED__!.settings.count)).toBe(100);
+  await expect(page.locator('#object-count')).toContainText('100 / 600');
+});
+
 test('Discord候補をローカル分析し、Minifluxで検証後に一括登録する', async ({ page }) => {
   await stubApi(page); await page.goto('/');
   await page.getByRole('button', { name: /購読先を発掘/ }).click();

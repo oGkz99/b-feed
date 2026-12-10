@@ -933,7 +933,13 @@ renderer.domElement.addEventListener('pointerleave', () => { pointerOverScene = 
 renderer.domElement.addEventListener('pointerup', () => { dragging = false; renderer.domElement.style.cursor = hovered >= 0 ? 'pointer' : 'grab'; });
 renderer.domElement.addEventListener('pointercancel', () => { dragging = false; });
 renderer.domElement.addEventListener('click', (event) => { if (dragMoved) { dragMoved = false; return; } const index = hitTest(event.clientX, event.clientY); if (index >= 0) openMedia(index); });
-renderer.domElement.addEventListener('wheel', (event) => { if (event.deltaY > 0) void loadMore(); }, { passive: true });
+renderer.domElement.addEventListener('wheel', (event) => {
+  event.preventDefault();
+  const nextDistance = Math.max(14, Math.min(38, settings.cameraDistance * Math.exp(event.deltaY * .001)));
+  if (nextDistance === settings.cameraDistance) return;
+  settings.cameraDistance = nextDistance;
+  updateCamera(); pane.refresh(); saveSettings(); wakeRenderer();
+}, { passive: false });
 document.querySelector('#shuffle')!.addEventListener('click', () => { settings.seed = Math.floor(Math.random() * 100000); dragAngle = 0; rebuild(); notify('軌道を組み替えました'); });
 document.querySelector('#random-item')!.addEventListener('click', () => void selectRandom());
 document.querySelector('#focus-card')!.addEventListener('click', () => { if (focusIndex >= 0) openMedia(focusIndex); });
