@@ -6,7 +6,7 @@
 - 3Dモデル・軌道・航路はInstancedMesh/共有LineSegmentsに集約。遠景では中心天体と一部の軌道、接近時は全周回体を表示する。カメラは既存座標を維持したまま系数に応じて初期範囲を合わせ、ズームで連続的に接近する。ホバー・現在地・未読状態は名称ラベルと天体の色・拡縮に反映。
 - 1280×720のChromium/SwiftShaderで4・10・30系の全景、4系のホバー・クリック遷移、10系の接近・内部画面を撮影して目視確認。初期表示のミニチュアが小さかったため系の描画尺度を28%増やし、密集時の重なりを再確認した。改修前後と完成画像は [`docs/visual-validation`](visual-validation/) に保存。
 - 5・20・50・100系の全景で各20 draw calls、記事0件、画像テクスチャ0枚。通常Playwright 10件、追加回帰21件、Pagesデモ1件、Python API 21件が成功。型チェック、通常/デモビルドも成功。バンドル714KB（gzip約180KB）の既存警告があるがビルドは成功。
-- ローカル本番のB-feedコンテナのみ再ビルドし、DB/Minifluxと永続volumeは変更なし。Compose healthcheck、localhostとTailscale HTTPSのHTTP 200を確認。公開デモのpush・Pages完了確認はこのGoalの残作業。SwiftShader合成環境の結果であり物理GPU性能は未測定。
+- ローカル本番のB-feedコンテナのみ再ビルドし、DB/Minifluxと永続volumeは変更なし。Compose healthcheck、localhostとTailscale HTTPSのHTTP 200を確認。Pagesは [公開URL](https://ogkz99.github.io/b-feed/) で200を確認し、実ブラウザで8系の表示、目的地移動、API通信0件、JavaScriptエラー0件を検証。公開画面も [`docs/visual-validation`](visual-validation/) に保存。ソース公開は`09e66af`。SwiftShader合成環境の結果であり物理GPU性能は未測定。
 
 ## 銀河型RSSリーダー
 
