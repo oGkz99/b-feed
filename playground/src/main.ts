@@ -463,17 +463,16 @@ function safeAudioUrl(value: string) {
 
 function layoutDetailWindows() {
   const panels = [...detailWindows.values()]; if (!panels.length) return;
-  const top = Math.max(8, (document.querySelector('.masthead')?.getBoundingClientRect().bottom || 72) + 8);
-  const columns = panels.length === 1 ? 1 : innerWidth >= 760 ? 2 : 1;
+  const top = Math.max(80, (document.querySelector('.masthead')?.getBoundingClientRect().bottom || 72) + 8);
+  const columns = innerWidth >= 980 ? Math.min(2, panels.length) : 1;
   const rows = Math.ceil(panels.length / columns); const gap = 12;
-  const margin = 7;
-  const cellWidth = Math.max(1, (innerWidth - margin * 2 - (columns - 1) * gap) / columns);
-  const cellHeight = Math.max(1, (innerHeight - top - margin - (rows - 1) * gap) / rows);
-  const width = Math.min(1800, cellWidth); const height = Math.min(1400, cellHeight);
+  const cellWidth = Math.max(1, (innerWidth - 20 - (columns - 1) * gap) / columns);
+  const cellHeight = Math.max(1, (innerHeight - top - 10 - (rows - 1) * gap) / rows);
+  const width = Math.min(840, cellWidth); const height = Math.min(680, cellHeight);
   panels.forEach((panel, index) => {
     const column = index % columns; const row = Math.floor(index / columns);
     panel.style.width = `${width}px`; panel.style.height = `${height}px`;
-    panel.style.left = `${margin + column * (cellWidth + gap)}px`; panel.style.top = `${top + row * (cellHeight + gap)}px`;
+    panel.style.left = `${10 + column * (cellWidth + gap)}px`; panel.style.top = `${top + row * (cellHeight + gap)}px`;
   });
 }
 

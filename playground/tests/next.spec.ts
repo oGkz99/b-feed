@@ -168,14 +168,19 @@ test('選択輪郭は実際の描画に現れ、別の窓・ズーム・軌道�
   expect(await page.evaluate((indices) => indices.slice(1).map((index) => window.__BFEED__!.getSelectionFlag(index)), selectedIndices)).toEqual([1, 1]);
 });
 
-test('詳細窓は現在の標準サイズの約3倍に拡大し、画面内に収まる', async ({ page }) => {
+test('中央のフォーカスカードを約3倍にし、詳細窓は従来サイズを保つ', async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
+  const focus = await page.locator('#focus-card').boundingBox(); if (!focus) throw new Error('中央のフォーカスカードが見つかりません');
+  expect(focus.width * focus.height).toBeGreaterThanOrEqual(3 * 190 * 162);
+  expect(focus.x).toBeGreaterThanOrEqual(0); expect(focus.y).toBeGreaterThanOrEqual(0);
+  expect(focus.x + focus.width).toBeLessThanOrEqual(1920); expect(focus.y + focus.height).toBeLessThanOrEqual(1080);
   await page.evaluate(() => window.__BFEED__!.openMedia(0));
+  await expect(page.locator('.player-opening')).toHaveCount(0);
   const rect = await page.locator('.player').evaluate((panel) => {
     const { left, top, right, bottom, width, height } = panel.getBoundingClientRect();
     return { left, top, right, bottom, width, height, viewportWidth: innerWidth, viewportHeight: innerHeight };
   });
-  expect(rect.width * rect.height).toBeGreaterThanOrEqual(3 * 840 * 680);
+  expect(rect.width).toBe(840); expect(rect.height).toBe(680);
   expect(rect.left).toBeGreaterThanOrEqual(0); expect(rect.top).toBeGreaterThanOrEqual(0);
   expect(rect.right).toBeLessThanOrEqual(rect.viewportWidth); expect(rect.bottom).toBeLessThanOrEqual(rect.viewportHeight);
   const handle = await page.locator('.player-drag-handle').boundingBox(); if (!handle) throw new Error('詳細窓のタイトルバーが見つかりません');
@@ -184,6 +189,12 @@ test('詳細窓は現在の標準サイズの約3倍に拡大し、画面内に�
   const dragged = await page.locator('.player').boundingBox(); if (!dragged) throw new Error('詳細窓が見つかりません');
   expect(dragged.x).toBeGreaterThanOrEqual(0); expect(dragged.y).toBeGreaterThanOrEqual(0);
   expect(dragged.x + dragged.width).toBeLessThanOrEqual(1920); expect(dragged.y + dragged.height).toBeLessThanOrEqual(1080);
+  await page.locator('.player .close-button').click();
+  await page.setViewportSize({ width: 390, height: 520 });
+  const mobileFocus = await page.locator('#focus-card').boundingBox(); if (!mobileFocus) throw new Error('モバイルのフォーカスカードが見つかりません');
+  expect(mobileFocus.width * mobileFocus.height).toBeGreaterThanOrEqual(3 * 142 * 128);
+  expect(mobileFocus.x).toBeGreaterThanOrEqual(0); expect(mobileFocus.y).toBeGreaterThanOrEqual(0);
+  expect(mobileFocus.x + mobileFocus.width).toBeLessThanOrEqual(390); expect(mobileFocus.y + mobileFocus.height).toBeLessThanOrEqual(520);
 });
 
 test('詳細窓は83msの段階的な開閉アニメーションを使う', async ({ page }) => {

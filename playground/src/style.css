@@ -26,3 +26,10 @@ main.list-mode #scene,main.list-mode .focus-card,main.list-mode .load-more{visib
 .player-actions{position:absolute;right:48px;top:8px;display:flex;gap:5px}.player-drag-handle{padding-right:166px}
 @media(max-width:620px){.reader-tools{flex-wrap:wrap}.reader-tools select,.reader-tools button{max-width:105px;padding:5px 4px;font-size:8px}.bottom-bar>span:first-of-type{display:none}#entries-list{left:8px;right:8px}.entry-list-row{grid-template-columns:minmax(0,1fr) auto;gap:5px}.entry-list-row>.entry-read-toggle{display:none}.player-actions{right:44px}.player-drag-handle{padding-right:150px}}
 .subscription-actions select{max-width:150px;padding:6px 8px;border:1px solid #c5d1f640;background:#10172d;color:#dce4fa;font:10px 'Courier New',monospace}
+
+/* 中央の常時表示フォーカスカードを拡大し、詳細ウィンドウは従来の寸法に保つ */
+.focus-card{width:330px;height:281px;padding:10px}
+.focus-card img{height:210px}
+.focus-card span{font-size:11px}
+.focus-card strong{font-size:15px}
+@media(max-width:620px){.focus-card{width:247px;height:222px;padding:8px}.focus-card img{height:158px}.focus-card span{font-size:10px}.focus-card strong{font-size:12px}}
