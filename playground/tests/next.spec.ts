@@ -226,6 +226,23 @@ test('銀河全景から惑星系に接近し、全景と従来表示に戻れ�
   await expect(page.locator('#object-count')).toContainText('64 / 64');
 });
 
+test('地図のホイールで中央の惑星系まで連続して接近できる', async ({ page }) => {
+  await page.evaluate(() => {
+    localStorage.setItem('bfeed-demo-galaxy', JSON.stringify({ revision: 1, systems: [] }));
+    localStorage.setItem('bfeed-galaxy-location', JSON.stringify({
+      systemId: null, map: { x: 0, y: 0, distance: 22 }, zoom: 24.2, angle: 0, search: '', status: 'unread',
+    }));
+  });
+  await page.reload();
+  await expect(page.locator('#galaxy-location')).toHaveText('銀河全体');
+  const bounds = await page.locator('#scene canvas').boundingBox();
+  expect(bounds).not.toBeNull();
+  await page.mouse.move(bounds!.x + bounds!.width / 2, bounds!.y + bounds!.height / 2);
+  for (let i = 0; i < 5; i++) await page.mouse.wheel(0, -120);
+  await expect(page.locator('#galaxy-location')).toHaveText('従来の惑星系');
+  await expect(page.locator('#object-count')).toContainText('64 / 64');
+});
+
 test('惑星系を作成して星座に追加し、再読込して探索できる', async ({ page }) => {
   await page.getByRole('button', { name: '銀河全体' }).click();
   await page.getByRole('button', { name: '惑星系を管理' }).click();

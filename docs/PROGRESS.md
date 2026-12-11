@@ -8,6 +8,7 @@
 - SwiftShaderの合成5・20・50・100系では銀河表示に2 draw calls、記事0件、GPU画像テクスチャ0枚。通常表示の定常サンプルでは100件約30 FPS、500件約15 FPS。実GPUの使用率は未確認。
 - 反映前にMinifluxのPostgreSQLアーカイブを作成し、`pg_restore --list`で読めることを確認した。コンテナイメージを戻す場合は `docker image tag b-feed-bfeed:before-galaxy-414aebb b-feed-bfeed:latest` のあとに `docker compose up -d --no-build --no-deps bfeed` を使う。
 - 型チェック、通常・デモビルド、Playwright 30件、Python 21件が成功。合成の新着を入れたときに、現在の視点・開いた窓・選択を保持した。Docker更新後に実Minifluxの接続・件数API、個人用HTTPS、新しい本番ビルドでのブラウザ操作を確認した。購読の変更は合成データで検証した。
+- 短い画面では軌道に100px以上の高さを確保。銀河全景の視野外マーカーを除外し、ホイールによる全景から惑星系への移動も回帰検証に追加した。SwiftShaderの別タブ計測は100件・500件とも非表示描画0回、計測側のフレーム間隔p95は空白基準と動作中で16.7〜16.8msだった。
 
 ## 操作性の修正（2026-12-11）
 

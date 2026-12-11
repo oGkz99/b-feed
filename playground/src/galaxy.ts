@@ -28,6 +28,9 @@ export class GalaxyView {
   private markers?: THREE.InstancedMesh;
   private routes?: THREE.LineSegments;
   private systems: PlanetarySystem[] = [];
+  private readonly markerMatrix = new THREE.Matrix4();
+  private readonly markerColor = new THREE.Color();
+  private markerStyles: { scale: number; bright: boolean }[] = [];
 
   constructor() {
     this.camera.position.set(0, 0, this.target.distance);
@@ -47,17 +50,15 @@ export class GalaxyView {
       new THREE.MeshBasicMaterial(),
       systems.length,
     );
-    const matrix = new THREE.Matrix4();
-    const color = new THREE.Color();
-    systems.forEach((system, index) => {
+    this.markerStyles = systems.map((system) => {
       const metric = metrics.get(system.id);
       const scale = Math.min(2.45, 1 + .12 * Math.log1p((metric?.total ?? 0) + system.feedIds.length * 8) + .06 * Math.log1p(metric?.fresh ?? 0));
-      matrix.makeScale(scale, scale, 1);
-      matrix.setPosition(system.x, system.y, 0);
-      markers.setMatrixAt(index, matrix);
-      markers.setColorAt(index, color.set(system.color).multiplyScalar(metric?.unread ? 1 : .65));
+      return { scale, bright: Boolean(metric?.unread) };
     });
     this.markers = markers;
+    markers.frustumCulled = false;
+    markers.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.updateVisibleMarkers();
     this.scene.add(markers);
     if (this.routes) {
       this.scene.remove(this.routes);
@@ -131,7 +132,30 @@ export class GalaxyView {
     position.y += (y - position.y) * fraction;
     position.z += (distance - position.z) * fraction;
     this.camera.updateMatrixWorld();
+    this.updateVisibleMarkers();
     return pending;
+  }
+
+  private updateVisibleMarkers() {
+    const markers = this.markers;
+    if (!markers) return;
+    const { x, y, z } = this.camera.position;
+    const halfHeight = z * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const halfWidth = halfHeight * this.camera.aspect;
+    let visible = 0;
+    for (const [index, system] of this.systems.entries()) {
+      const { scale, bright } = this.markerStyles[index];
+      const margin = 1.8 * scale;
+      if (Math.abs(system.x - x) > halfWidth + margin || Math.abs(system.y - y) > halfHeight + margin) continue;
+      this.markerMatrix.makeScale(scale, scale * (1 - (system.orbitCount - 2) * .035), 1);
+      this.markerMatrix.setPosition(system.x, system.y, 0);
+      markers.setMatrixAt(visible, this.markerMatrix);
+      markers.setColorAt(visible, this.markerColor.set(system.color).multiplyScalar(bright ? 1 : .65));
+      visible++;
+    }
+    markers.count = visible;
+    markers.instanceMatrix.needsUpdate = true;
+    if (markers.instanceColor) markers.instanceColor.needsUpdate = true;
   }
 
   private worldPoint(x: number, y: number, bounds: DOMRect) {
