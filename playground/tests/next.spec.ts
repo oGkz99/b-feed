@@ -207,7 +207,7 @@ test('中央カードと軌道を分け、リサイズ後も手動ズームを�
     const canvas = await page.locator('#scene canvas').boundingBox();
     expect(card && canvas).toBeTruthy();
     expect(canvas!.y).toBeGreaterThanOrEqual(card!.y + card!.height + 10);
-    expect(canvas!.height).toBeGreaterThan(50);
+    expect(canvas!.height).toBeGreaterThan(100);
     expect(canvas!.y + canvas!.height).toBeLessThanOrEqual(height);
     expect(await page.evaluate(() => window.__BFEED__!.settings.cameraDistance)).toBe(distance);
   }

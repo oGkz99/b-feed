@@ -7,6 +7,7 @@
 - Minifluxの購読に惑星系所属を追加し、星座、未分類、期間、関連作品、航路、漂流を用意した。配置の編集は購読・記事・既読を変更するAPIを呼ばない。
 - SwiftShaderの合成5・20・50・100系では銀河表示に2 draw calls、記事0件、GPU画像テクスチャ0枚。通常表示の定常サンプルでは100件約30 FPS、500件約15 FPS。実GPUの使用率は未確認。
 - 反映前にMinifluxのPostgreSQLアーカイブを作成し、`pg_restore --list`で読めることを確認した。コンテナイメージを戻す場合は `docker image tag b-feed-bfeed:before-galaxy-414aebb b-feed-bfeed:latest` のあとに `docker compose up -d --no-build --no-deps bfeed` を使う。
+- 型チェック、通常・デモビルド、Playwright 30件、Python 21件が成功。合成の新着を入れたときに、現在の視点・開いた窓・選択を保持した。Docker更新後に実Minifluxの接続・件数API、個人用HTTPS、新しい本番ビルドでのブラウザ操作を確認した。購読の変更は合成データで検証した。
 
 ## 操作性の修正（2026-12-11）
 

@@ -55,3 +55,9 @@ main.galaxy-map ~ #controls{display:none}
 .player-routes{flex:none;width:100%;color:#a5c7e8;font-size:12px}
 .player-routes button{max-width:100%;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:620px){#controls{bottom:auto}#galaxy-navigation{top:46px;left:10px;right:10px}.focus-card{top:94px;max-height:39%}#galaxy-minimap{top:112px;width:98px;height:68px}}
+@media(max-width:620px) and (max-height:560px){
+  #app{--masthead-height:112px}
+  .focus-card{max-height:130px}
+  #scene{bottom:65px}
+  .load-more{left:auto;right:10px;transform:none}
+}
