@@ -52,6 +52,7 @@ let hovered = -1; let focusIndex = -1; let mouseX = 0; let targetX = 0; let fpsC
 let thumbnailLoadJobs = 0;
 let offset = 0; let hasMore = false; let totalItems = 0; let loading = false; let dragAngle = 0; let dragVelocity = 0; let pointerX = 0; let pointerTime = 0; let dragMoved = false; let dragging = false;
 let rafId = 0; let pendingHover = false; let pointerOverScene = false; let hoverX = 0; let hoverY = 0; let lastHoverTime = 0; let lastRenderTime = 0; let framesRendered = 0;
+let cameraDistance = settings.cameraDistance; let zoomSaveTimer = 0;
 const frameIntervalSamples = new Float32Array(120); let frameIntervalCount = 0; let frameIntervalCursor = 0;
 let activeCategory: number | null = null; let currentSearch = ''; let tileRequestId = 0; let lastLoadMore = -Infinity;
 const storedFeedId = Number(localStorage.getItem('bfeed-feed-id'));
@@ -261,8 +262,9 @@ function rebuild(options: { data?: boolean; positions?: boolean; rings?: boolean
 }
 
 function updateCamera() {
-  camera.position.set(0, settings.cameraDistance * .41, settings.cameraDistance * .91);
-  camera.lookAt(0, 0, 0); updateBillboards();
+  cameraDistance = settings.cameraDistance;
+  camera.position.set(0, cameraDistance * .41, cameraDistance * .91);
+  camera.lookAt(0, 0, 0); camera.updateMatrixWorld(true);
 }
 
 function updateBillboards() {
@@ -283,6 +285,16 @@ function resize() {
 function update(time: number, delta: number) {
   mouseX += (targetX - mouseX) * .035;
   if (!dragging && Math.abs(dragVelocity) > 0.00002) { dragAngle += dragVelocity * delta; dragVelocity *= Math.exp(-4.2 * delta); }
+  const zoomDelta = settings.cameraDistance - cameraDistance;
+  if (Math.abs(zoomDelta) > .015) {
+    cameraDistance += zoomDelta * (1 - Math.exp(-8 * delta));
+    camera.position.set(0, cameraDistance * .41, cameraDistance * .91);
+    camera.lookAt(0, 0, 0); camera.updateMatrixWorld(true);
+  } else if (zoomDelta !== 0) {
+    cameraDistance = settings.cameraDistance;
+    camera.position.set(0, cameraDistance * .41, cameraDistance * .91);
+    camera.lookAt(0, 0, 0); camera.updateMatrixWorld(true);
+  }
   if (mesh?.material instanceof THREE.ShaderMaterial) {
     const uniforms = mesh.material.uniforms;
     uniforms.uTime.value = time; uniforms.uGlow.value = settings.shaderStrength;
@@ -314,7 +326,7 @@ function animate(now = performance.now()) {
   }
   lastRenderTime = now; clock.getDelta(); update(clock.elapsedTime, elapsed); renderer.render(scene, camera); fpsCount++; framesRendered++;
   const frameTime = performance.now(); if (frameTime - fpsTime > 600) { document.querySelector('#perf')!.textContent = `FPS ${Math.round(fpsCount * 1000 / (frameTime - fpsTime))} · WEBGL`; fpsCount = 0; fpsTime = frameTime; }
-  if (Math.abs(settings.speed) > .0001 || settings.float > .0001 || Math.abs(dragVelocity) > .00002 || pendingHover ||
+  if (Math.abs(settings.speed) > .0001 || settings.float > .0001 || Math.abs(settings.cameraDistance - cameraDistance) > .015 || Math.abs(dragVelocity) > .00002 || pendingHover ||
       (pointerOverScene && hovered >= 0) || (settings.mouseTilt > .0001 && Math.abs(targetX - mouseX) > .002)) {
     rafId = requestAnimationFrame(animate);
   }
@@ -451,16 +463,17 @@ function safeAudioUrl(value: string) {
 
 function layoutDetailWindows() {
   const panels = [...detailWindows.values()]; if (!panels.length) return;
-  const top = Math.max(80, (document.querySelector('.masthead')?.getBoundingClientRect().bottom || 72) + 8);
-  const columns = innerWidth >= 980 ? Math.min(2, panels.length) : 1;
+  const top = Math.max(8, (document.querySelector('.masthead')?.getBoundingClientRect().bottom || 72) + 8);
+  const columns = panels.length === 1 ? 1 : innerWidth >= 760 ? 2 : 1;
   const rows = Math.ceil(panels.length / columns); const gap = 12;
-  const cellWidth = Math.max(1, (innerWidth - 20 - (columns - 1) * gap) / columns);
-  const cellHeight = Math.max(1, (innerHeight - top - 10 - (rows - 1) * gap) / rows);
-  const width = Math.min(840, cellWidth); const height = Math.min(680, cellHeight);
+  const margin = 7;
+  const cellWidth = Math.max(1, (innerWidth - margin * 2 - (columns - 1) * gap) / columns);
+  const cellHeight = Math.max(1, (innerHeight - top - margin - (rows - 1) * gap) / rows);
+  const width = Math.min(1800, cellWidth); const height = Math.min(1400, cellHeight);
   panels.forEach((panel, index) => {
     const column = index % columns; const row = Math.floor(index / columns);
     panel.style.width = `${width}px`; panel.style.height = `${height}px`;
-    panel.style.left = `${10 + column * (cellWidth + gap)}px`; panel.style.top = `${top + row * (cellHeight + gap)}px`;
+    panel.style.left = `${margin + column * (cellWidth + gap)}px`; panel.style.top = `${top + row * (cellHeight + gap)}px`;
   });
 }
 
@@ -480,8 +493,8 @@ function attachWindowDrag(panel: HTMLElement, handle: HTMLElement, id: string) {
   handle.addEventListener('pointermove', (event) => {
     if (!drag) return;
     const rect = panel.getBoundingClientRect();
-    const left = Math.max(8 - rect.width, Math.min(innerWidth - 8, drag.left + event.clientX - drag.x));
-    const top = Math.max(8, Math.min(innerHeight - 44, drag.top + event.clientY - drag.y));
+    const left = Math.max(8, Math.min(Math.max(8, innerWidth - rect.width - 8), drag.left + event.clientX - drag.x));
+    const top = Math.max(8, Math.min(Math.max(8, innerHeight - rect.height - 8), drag.top + event.clientY - drag.y));
     panel.style.left = `${left}px`; panel.style.top = `${top}px`;
   });
   const stop = () => { drag = null; };
@@ -574,6 +587,7 @@ function importSettings(value: unknown) {
     if (typeof defaults[key] === 'string' && typeof candidate[key] !== 'string') throw new Error('設定値が不正です');
   }
   Object.assign(settings, defaults, candidate); settings.count = Math.max(20, Math.min(500, Math.round(settings.count))); settings.orbitCount = Math.max(2, Math.min(10, Math.round(settings.orbitCount)));
+  settings.cameraDistance = Math.max(6, Math.min(80, settings.cameraDistance));
   settings.fpsCap = ([10, 15, 30, 60].includes(settings.fpsCap) ? settings.fpsCap : 30) as Settings['fpsCap'];
   settings.renderScale = Math.max(.35, Math.min(1, settings.renderScale));
   applyBackground(); rebuild({ data: false, positions: true, rings: true, camera: true, tilesFrom: 0 }); pane.refresh(); saveSettings();
@@ -595,7 +609,7 @@ pane.addBinding(settings, 'speed', { min: -1, max: 1, step: .01, label: '周回�
 pane.addBinding(settings, 'float', { min: 0, max: 1.5, step: .01, label: '浮遊量' });
 pane.addBinding(settings, 'tilt', { min: 0, max: .8, step: .01, label: '軌道傾き' }).on('change', () => buildRings());
 pane.addBinding(settings, 'cardSize', { min: .35, max: 1.5, step: .01, label: 'カードサイズ' });
-pane.addBinding(settings, 'cameraDistance', { min: 14, max: 38, step: .1, label: 'カメラ距離' }).on('change', updateCamera);
+pane.addBinding(settings, 'cameraDistance', { min: 6, max: 80, step: .1, label: 'カメラ距離' }).on('change', updateCamera);
 pane.addBinding(settings, 'mouseTilt', { min: 0, max: .6, step: .01, label: 'マウス反応' });
 pane.addBinding(settings, 'orbitColor', { view: 'color', label: '軌道色' }).on('change', buildRings);
 pane.addBinding(settings, 'background', { view: 'color', label: '背景色' }).on('change', applyBackground);
@@ -901,11 +915,12 @@ function setupSubscriptions() {
 
 const saved = localStorage.getItem('bfeed-playground-settings');
 if (saved) { try { const candidate = JSON.parse(saved) as Partial<Settings>; if (candidate && typeof candidate === 'object') Object.assign(settings, defaults, candidate); } catch { localStorage.removeItem('bfeed-playground-settings'); } }
+settings.cameraDistance = Number.isFinite(settings.cameraDistance) ? Math.max(6, Math.min(80, settings.cameraDistance)) : defaults.cameraDistance;
 settings.fpsCap = ([10, 15, 30, 60].includes(settings.fpsCap) ? settings.fpsCap : 30) as Settings['fpsCap'];
 settings.renderScale = Number.isFinite(settings.renderScale) ? Math.max(.35, Math.min(1, settings.renderScale)) : defaults.renderScale;
 const requestedCount = Number(new URLSearchParams(location.search).get('count'));
 if (Number.isFinite(requestedCount) && requestedCount >= 20 && requestedCount <= 500) settings.count = requestedCount;
-applyBackground(); resetAtlas([]); createMesh(); buildRings(); resize(); wakeRenderer(); window.addEventListener('resize', () => { resize(); wakeRenderer(); });
+applyBackground(); updateCamera(); resetAtlas([]); createMesh(); buildRings(); resize(); wakeRenderer(); window.addEventListener('resize', () => { resize(); wakeRenderer(); });
 window.addEventListener('resize', layoutDetailWindows);
 document.querySelector<HTMLSelectElement>('#entry-status')!.value = activeEntryStatus;
 document.querySelector<HTMLSelectElement>('#feed-filter')!.value = activeFeedId === null ? '' : String(activeFeedId);
@@ -935,10 +950,15 @@ renderer.domElement.addEventListener('pointercancel', () => { dragging = false; 
 renderer.domElement.addEventListener('click', (event) => { if (dragMoved) { dragMoved = false; return; } const index = hitTest(event.clientX, event.clientY); if (index >= 0) openMedia(index); });
 renderer.domElement.addEventListener('wheel', (event) => {
   event.preventDefault();
-  const nextDistance = Math.max(14, Math.min(38, settings.cameraDistance * Math.exp(event.deltaY * .001)));
+  const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? innerHeight : 1;
+  const delta = Math.max(-480, Math.min(480, event.deltaY * unit));
+  const nextDistance = Math.max(6, Math.min(80, settings.cameraDistance * Math.exp(delta * .0015)));
   if (nextDistance === settings.cameraDistance) return;
   settings.cameraDistance = nextDistance;
-  updateCamera(); pane.refresh(); saveSettings(); wakeRenderer();
+  pane.refresh();
+  if (zoomSaveTimer) window.clearTimeout(zoomSaveTimer);
+  zoomSaveTimer = window.setTimeout(() => { localStorage.setItem('bfeed-playground-settings', JSON.stringify(settings)); zoomSaveTimer = 0; }, 250);
+  wakeRenderer();
 }, { passive: false });
 document.querySelector('#shuffle')!.addEventListener('click', () => { settings.seed = Math.floor(Math.random() * 100000); dragAngle = 0; rebuild(); notify('軌道を組み替えました'); });
 document.querySelector('#random-item')!.addEventListener('click', () => void selectRandom());

@@ -80,6 +80,112 @@ test('三つの詳細窓を並べ、前面化・移動・個別終了と選択�
   expect(await page.evaluate(() => window.__BFEED__!.getSelectedIds())).not.toContain(ids[0]);
 });
 
+test('ホイールズームは描画画像を拡大し、表示内容と選択を保つ', async ({ page }) => {
+  await page.evaluate(() => {
+    const settings = window.__BFEED__!.settings;
+    settings.speed = 0; settings.float = 0; settings.mouseTilt = 0;
+    window.dispatchEvent(new Event('focus'));
+  });
+  await page.waitForTimeout(500);
+  const canvas = page.locator('#scene canvas');
+  const wheelPoint = await page.evaluate(() => {
+    const harness = window.__BFEED__!; const canvasRect = document.querySelector('#scene canvas')!.getBoundingClientRect();
+    const focus = document.querySelector('#focus-card')!.getBoundingClientRect(); const controls = document.querySelector('#controls')!.getBoundingClientRect();
+    for (let y = canvasRect.top + 36; y < canvasRect.bottom - 36; y += 32) for (let x = canvasRect.left + 24; x < canvasRect.right - 24; x += 32) {
+      if ((x >= focus.left && x <= focus.right && y >= focus.top && y <= focus.bottom) || (x >= controls.left && x <= controls.right && y >= controls.top && y <= controls.bottom)) continue;
+      const occupied = harness.getItems().some((_, index) => {
+        const b = harness.getItemBounds(index); if (!b) return false;
+        const halfWidth = Math.max(44, b.right - b.left + 12) / 2; const halfHeight = Math.max(44, b.bottom - b.top + 12) / 2;
+        return Math.abs(x - (b.left + b.right) / 2) <= halfWidth && Math.abs(y - (b.top + b.bottom) / 2) <= halfHeight;
+      });
+      if (!occupied) return { x, y };
+    }
+    return null;
+  });
+  expect(wheelPoint).not.toBeNull();
+  await page.mouse.move(wheelPoint!.x, wheelPoint!.y); await page.waitForTimeout(100);
+  const beforeImage = await canvas.screenshot();
+  const before = await page.evaluate(() => ({ distance: window.__BFEED__!.settings.cameraDistance, z: window.__BFEED__!.getOrbitState().cameraZ, items: window.__BFEED__!.getItems().map((item) => [item.id, item.phase, item.orbit, item.height, item.spin]), count: window.__BFEED__!.settings.count }));
+  await page.mouse.wheel(0, -120);
+  await expect.poll(() => page.evaluate(() => window.__BFEED__!.settings.cameraDistance)).toBeLessThan(before.distance);
+  await expect.poll(() => page.evaluate(() => window.__BFEED__!.getOrbitState().cameraZ)).toBeLessThan(before.z);
+  await page.waitForTimeout(300);
+  const afterImage = await canvas.screenshot();
+  expect(Buffer.compare(beforeImage, afterImage)).not.toBe(0);
+  const after = await page.evaluate(() => ({ items: window.__BFEED__!.getItems().map((item) => [item.id, item.phase, item.orbit, item.height, item.spin]), count: window.__BFEED__!.settings.count }));
+  expect(after.items).toEqual(before.items); expect(after.count).toBe(before.count);
+  const inwardZ = await page.evaluate(() => window.__BFEED__!.getOrbitState().cameraZ);
+  await page.locator('#scene canvas').dispatchEvent('wheel', { deltaY: 120, deltaMode: 0 });
+  await expect.poll(() => page.evaluate(() => window.__BFEED__!.getOrbitState().cameraZ)).toBeGreaterThan(inwardZ);
+
+  await page.locator('#scene canvas').dispatchEvent('wheel', { deltaY: -480, deltaMode: 0 });
+  await expect.poll(() => page.evaluate(() => window.__BFEED__!.settings.cameraDistance)).toBeGreaterThanOrEqual(6);
+  for (let i = 0; i < 10; i++) await page.locator('#scene canvas').dispatchEvent('wheel', { deltaY: -480, deltaMode: 0 });
+  await expect.poll(() => page.evaluate(() => window.__BFEED__!.settings.cameraDistance)).toBe(6);
+  for (let i = 0; i < 20; i++) await page.locator('#scene canvas').dispatchEvent('wheel', { deltaY: 480, deltaMode: 0 });
+  await expect.poll(() => page.evaluate(() => window.__BFEED__!.settings.cameraDistance)).toBe(80);
+});
+
+test('選択輪郭は実際の描画に現れ、別の窓・ズーム・軌道再構築後も残る', async ({ page }) => {
+  await page.evaluate(() => {
+    const settings = window.__BFEED__!.settings;
+    settings.speed = 0; settings.float = 0; settings.mouseTilt = 0;
+    window.dispatchEvent(new Event('focus'));
+  });
+  await page.waitForTimeout(500);
+  const canvas = page.locator('#scene canvas');
+  const selectedIndex = await page.evaluate(() => {
+    const harness = window.__BFEED__!; const focus = document.querySelector('#focus-card')!.getBoundingClientRect(); const controls = document.querySelector('#controls')!.getBoundingClientRect();
+    return harness.getItems().findIndex((_, index) => {
+      const bounds = harness.getItemBounds(index); if (!bounds) return false;
+      const centerX = (bounds.left + bounds.right) / 2; const centerY = (bounds.top + bounds.bottom) / 2;
+      return centerX >= 0 && centerX <= innerWidth && centerY >= 80 && centerY <= innerHeight - 30 &&
+        !(centerX >= focus.left && centerX <= focus.right && centerY >= focus.top && centerY <= focus.bottom) &&
+        !(centerX >= controls.left && centerX <= controls.right && centerY >= controls.top && centerY <= controls.bottom);
+    });
+  });
+  expect(selectedIndex).toBeGreaterThanOrEqual(0);
+  await page.locator('#focus-card').evaluate((card) => { (card as HTMLElement).style.visibility = 'hidden'; });
+  const plain = await canvas.screenshot();
+  await page.evaluate((index) => window.__BFEED__!.openMedia(index), selectedIndex);
+  await expect.poll(() => page.evaluate((index) => window.__BFEED__!.getSelectionFlag(index), selectedIndex)).toBe(1);
+  await page.locator('#focus-card').evaluate((card) => { (card as HTMLElement).style.visibility = 'hidden'; });
+  await page.locator('.player').evaluate((panel) => { (panel as HTMLElement).style.visibility = 'hidden'; });
+  await page.waitForTimeout(100);
+  const outlined = await canvas.screenshot();
+  expect(Buffer.compare(plain, outlined)).not.toBe(0);
+  await page.locator('#focus-card').evaluate((card) => { (card as HTMLElement).style.visibility = ''; });
+  await page.locator('.player').evaluate((panel) => { (panel as HTMLElement).style.visibility = ''; });
+  const additionalIndices = await page.evaluate((index) => [(index + 1) % window.__BFEED__!.getItems().length, (index + 2) % window.__BFEED__!.getItems().length], selectedIndex);
+  await page.evaluate((indices) => indices.forEach((index) => window.__BFEED__!.openMedia(index)), additionalIndices);
+  await page.locator('#scene canvas').dispatchEvent('wheel', { deltaY: 120, deltaMode: 0 });
+  await page.locator('#shuffle').click();
+  const selectedIndices = [selectedIndex, ...additionalIndices];
+  expect(await page.evaluate((indices) => indices.map((index) => window.__BFEED__!.getSelectionFlag(index)), selectedIndices)).toEqual([1, 1, 1]);
+  const selectedId = await page.evaluate((index) => window.__BFEED__!.getItems()[index].id, selectedIndex);
+  await page.locator(`.player[data-entry-id="${selectedId}"] .close-button`).click();
+  await expect.poll(() => page.evaluate((index) => window.__BFEED__!.getSelectionFlag(index), selectedIndex)).toBe(0);
+  expect(await page.evaluate((indices) => indices.slice(1).map((index) => window.__BFEED__!.getSelectionFlag(index)), selectedIndices)).toEqual([1, 1]);
+});
+
+test('詳細窓は現在の標準サイズの約3倍に拡大し、画面内に収まる', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.evaluate(() => window.__BFEED__!.openMedia(0));
+  const rect = await page.locator('.player').evaluate((panel) => {
+    const { left, top, right, bottom, width, height } = panel.getBoundingClientRect();
+    return { left, top, right, bottom, width, height, viewportWidth: innerWidth, viewportHeight: innerHeight };
+  });
+  expect(rect.width * rect.height).toBeGreaterThanOrEqual(3 * 840 * 680);
+  expect(rect.left).toBeGreaterThanOrEqual(0); expect(rect.top).toBeGreaterThanOrEqual(0);
+  expect(rect.right).toBeLessThanOrEqual(rect.viewportWidth); expect(rect.bottom).toBeLessThanOrEqual(rect.viewportHeight);
+  const handle = await page.locator('.player-drag-handle').boundingBox(); if (!handle) throw new Error('詳細窓のタイトルバーが見つかりません');
+  await page.mouse.move(handle.x + 25, handle.y + 20); await page.mouse.down();
+  await page.mouse.move(handle.x + 1400, handle.y + 900); await page.mouse.up();
+  const dragged = await page.locator('.player').boundingBox(); if (!dragged) throw new Error('詳細窓が見つかりません');
+  expect(dragged.x).toBeGreaterThanOrEqual(0); expect(dragged.y).toBeGreaterThanOrEqual(0);
+  expect(dragged.x + dragged.width).toBeLessThanOrEqual(1920); expect(dragged.y + dragged.height).toBeLessThanOrEqual(1080);
+});
+
 test('詳細窓は83msの段階的な開閉アニメーションを使う', async ({ page }) => {
   const opening = await page.evaluate(() => {
     const harness = window.__BFEED__!;
@@ -102,6 +208,25 @@ test('詳細窓は83msの段階的な開閉アニメーションを使う', asyn
   expect(closing.duration).toBe('0.083s');
   expect(closing.steps).toContain('steps');
   await expect(page.locator('.player')).toHaveCount(0);
+});
+
+test('詳細窓内のホイールは記事をスクロールし、3Dカメラを動かさない', async ({ page }) => {
+  const id = await page.evaluate(() => {
+    const harness = window.__BFEED__!;
+    const index = harness.getItems().findIndex((item) => item.kind === 'ARTICLE');
+    harness.getItems()[index].summary = `${'記事本文のスクロール確認。'.repeat(500)}\n最後の行`;
+    harness.openMedia(index);
+    return harness.getItems()[index].id;
+  });
+  const player = page.locator(`.player[data-entry-id="${id}"]`);
+  const preview = player.locator('.article-preview');
+  await expect(preview).toBeVisible();
+  const beforeCameraZ = await page.evaluate(() => window.__BFEED__!.getOrbitState().cameraZ);
+  const bounds = await preview.boundingBox(); if (!bounds) throw new Error('記事プレビューが見つかりません');
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  await page.mouse.wheel(0, 600);
+  await expect.poll(() => preview.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.__BFEED__!.getOrbitState().cameraZ)).toBe(beforeCameraZ);
 });
 
 test('一覧表示は3D描画を止め、お気に入りと既読フィルターを使える', async ({ page }) => {
