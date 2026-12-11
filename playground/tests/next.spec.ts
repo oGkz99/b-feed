@@ -89,9 +89,10 @@ test('ホイールズームは描画画像を拡大し、表示内容と選択�
   await page.waitForTimeout(500);
   const canvas = page.locator('#scene canvas');
   const wheelPoint = await page.evaluate(() => {
-    const harness = window.__BFEED__!; const canvasRect = document.querySelector('#scene canvas')!.getBoundingClientRect();
+    const harness = window.__BFEED__!; const canvasElement = document.querySelector('#scene canvas')!; const canvasRect = canvasElement.getBoundingClientRect();
     const focus = document.querySelector('#focus-card')!.getBoundingClientRect(); const controls = document.querySelector('#controls')!.getBoundingClientRect();
     for (let y = canvasRect.top + 36; y < canvasRect.bottom - 36; y += 32) for (let x = canvasRect.left + 24; x < canvasRect.right - 24; x += 32) {
+      if (document.elementFromPoint(x, y) !== canvasElement) continue;
       if ((x >= focus.left && x <= focus.right && y >= focus.top && y <= focus.bottom) || (x >= controls.left && x <= controls.right && y >= controls.top && y <= controls.bottom)) continue;
       const occupied = harness.getItems().some((_, index) => {
         const b = harness.getItemBounds(index); if (!b) return false;
@@ -197,7 +198,7 @@ test('中央のフォーカスカードを約3倍にし、詳細窓は従来サ�
   expect(mobileFocus.x + mobileFocus.width).toBeLessThanOrEqual(390); expect(mobileFocus.y + mobileFocus.height).toBeLessThanOrEqual(720);
 });
 
-test('中央カードと軌道を分け、リサイズ後も手動ズームを維持する', async ({ page }) => {
+test('注目カードを軌道の中央に置き、リサイズ後も手動ズームを維持する', async ({ page }) => {
   await page.locator('#scene canvas').dispatchEvent('wheel', { deltaY: -120, deltaMode: 0 });
   const distance = await page.evaluate(() => window.__BFEED__!.settings.cameraDistance);
   expect(distance).toBeLessThan(24.2);
@@ -206,7 +207,7 @@ test('中央カードと軌道を分け、リサイズ後も手動ズームを�
     const card = await page.locator('#focus-card').boundingBox();
     const canvas = await page.locator('#scene canvas').boundingBox();
     expect(card && canvas).toBeTruthy();
-    expect(canvas!.y).toBeGreaterThanOrEqual(card!.y + card!.height + 10);
+    expect(Math.abs((card!.y + card!.height / 2) - (canvas!.y + canvas!.height / 2))).toBeLessThanOrEqual(2);
     expect(canvas!.height).toBeGreaterThan(100);
     expect(canvas!.y + canvas!.height).toBeLessThanOrEqual(height);
     expect(await page.evaluate(() => window.__BFEED__!.settings.cameraDistance)).toBe(distance);
@@ -261,7 +262,7 @@ test('惑星系を作成して星座に追加し、再読込して探索でき�
   await expect(page.locator('#object-count')).toContainText('64 / 64');
 });
 
-test('5・20・50・100惑星系の全景で記事画像を取得せず、描画呼び出しを抑える', async ({ page }) => {
+test('5・20・50・100惑星系の全景で記事画像を取得せず、立体描画呼び出しを上限内に保つ', async ({ page }) => {
   for (const count of [5, 20, 50, 100]) {
     await page.evaluate((size) => {
       const systems = Array.from({ length: size - 2 }, (_, index) => ({
@@ -284,9 +285,68 @@ test('5・20・50・100惑星系の全景で記事画像を取得せず、描画
       textures: window.__BFEED__!.getRendererMemory().textures,
     }));
     expect(results.items).toBe(0);
-    expect(results.drawCalls).toBeLessThanOrEqual(2);
+    expect(results.drawCalls).toBeLessThanOrEqual(20);
     expect(results.textures).toBe(0);
     console.log('BFEED_GALAXY', JSON.stringify({ systems: count, ...results }));
+  }
+});
+
+test('銀河を4・10・30系で視覚確認し、接近から系内へ移動できる', async ({ page }) => {
+  for (const count of [4, 10, 30]) {
+    const systems = Array.from({ length: count - 2 }, (_, index) => {
+      const angle = index * 2.399963;
+      const radius = 10 + Math.sqrt(index + 1) * 5.5;
+      return {
+        id: `design-${count}-${index}`, name: ['電波庭園', '紙の月', '深海アーカイブ', 'ネオン標本室'][index % 4],
+        color: ['#edff72', '#7deaff', '#ef8da9', '#d6a8ff'][index % 4],
+        x: Math.cos(angle) * radius, y: Math.sin(angle) * radius,
+        feedIds: [index + 1], orbitCount: 3 + index % 5, constellation: index % 3 === 0 ? '夜の図書館' : undefined,
+      };
+    });
+    await page.evaluate((layout) => {
+      localStorage.setItem('bfeed-demo-galaxy', JSON.stringify({ revision: layout.count, systems: layout.systems }));
+      localStorage.removeItem('bfeed-galaxy-location');
+    }, { count, systems });
+    await page.reload();
+    await expect(page.locator('#galaxy-destination option')).toHaveCount(count + 1);
+    await page.locator('#galaxy-toggle').click();
+    await expect(page.locator('#galaxy-location')).toHaveText('銀河全体');
+    await expect(page.locator('.galaxy-destination')).toHaveCount(count);
+    await page.waitForTimeout(700);
+    const drawCalls = await page.evaluate(() => window.__BFEED__!.getDrawCalls());
+    console.log('銀河表示 drawcalls', count, drawCalls);
+    expect(drawCalls).toBeLessThanOrEqual(20);
+    const models = await page.evaluate(() => window.__BFEED__!.getGalaxyStats());
+    expect(models.systems).toBe(count);
+    expect(models.platforms).toBe(count);
+    expect(models.platformBases).toBe(count);
+    expect(models.nuclei).toBe(count);
+    expect(models.planets).toBeGreaterThanOrEqual(count * 2);
+    await page.screenshot({ path: `/tmp/bfeed-galaxy-${count}.png` });
+
+    if (count === 4) {
+      const label = page.locator('.galaxy-destination').filter({ hasText: '電波庭園' }).first();
+      const box = await label.boundingBox(); if (!box) throw new Error('惑星系ラベルが画面にありません');
+      const hit = { x: box.x + box.width / 2, y: box.y - 18 };
+      await page.mouse.move(hit.x, hit.y);
+      await expect.poll(() => label.evaluate((element) => element.classList.contains('is-hovered'))).toBe(true);
+      await page.mouse.click(hit.x, hit.y);
+      await expect(page.locator('#galaxy-location')).toHaveText('電波庭園');
+    }
+
+    if (count === 10) {
+      await page.mouse.move(640, 430);
+      await page.mouse.wheel(0, -480);
+      await page.waitForTimeout(450);
+      await page.mouse.wheel(0, -480);
+      await page.waitForTimeout(600);
+      await page.screenshot({ path: '/tmp/bfeed-galaxy-approach.png' });
+      await page.locator('#galaxy-destination').selectOption({ label: '電波庭園' });
+      await expect(page.locator('#galaxy-location')).toHaveText('電波庭園');
+      await expect(page.locator('#object-count')).toBeVisible();
+      await page.waitForTimeout(500);
+      await page.screenshot({ path: '/tmp/bfeed-galaxy-system.png' });
+    }
   }
 });
 

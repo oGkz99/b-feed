@@ -12,7 +12,7 @@ type Settings = {
   fpsCap: 10 | 15 | 30 | 60; renderScale: number;
 };
 type Orbiter = FeedItem & { color: string; phase: number; orbit: number; height: number; drift: number; spin: number };
-export type Harness = { settings: Settings; getItems: () => Orbiter[]; setCount: (count: number) => Promise<void>; openMedia: (index: number) => void; closeMedia: (id: string) => void; getWindowIds: () => string[]; getSelectedIds: () => string[]; getSelectionFlag: (index: number) => number; getViewMode: () => 'orbit' | 'list'; getCardWorldQuaternion: (index: number) => number[] | null; getItemBounds: (index: number) => { left: number; right: number; top: number; bottom: number } | null; getDrawCalls: () => number; getFrameCount: () => number; getFrameStats: () => { samples: number; medianMs: number; p95Ms: number }; getRendererMemory: () => { geometries: number; textures: number }; getOrbitState: () => { x: number; y: number; cameraX: number; cameraY: number; cameraZ: number }; getItemScreenPoint: (index: number) => { x: number; y: number } | null };
+export type Harness = { settings: Settings; getItems: () => Orbiter[]; setCount: (count: number) => Promise<void>; openMedia: (index: number) => void; closeMedia: (id: string) => void; getWindowIds: () => string[]; getSelectedIds: () => string[]; getSelectionFlag: (index: number) => number; getViewMode: () => 'orbit' | 'list'; getCardWorldQuaternion: (index: number) => number[] | null; getItemBounds: (index: number) => { left: number; right: number; top: number; bottom: number } | null; getDrawCalls: () => number; getFrameCount: () => number; getFrameStats: () => { samples: number; medianMs: number; p95Ms: number }; getRendererMemory: () => { geometries: number; textures: number }; getOrbitState: () => { x: number; y: number; cameraX: number; cameraY: number; cameraZ: number }; getGalaxyStats: () => ReturnType<GalaxyView['getRenderStats']>; getItemScreenPoint: (index: number) => { x: number; y: number } | null };
 
 declare global { interface Window { __BFEED__?: Harness } }
 
@@ -27,7 +27,7 @@ const atlasLimit = atlasGrid * atlasGrid;
 const host = document.querySelector<HTMLDivElement>('#scene')!;
 const focusCard = document.querySelector<HTMLButtonElement>('#focus-card')!;
 const scene = new THREE.Scene();
-const galaxy = new GalaxyView();
+const galaxy = new GalaxyView(document.querySelector<HTMLDivElement>('#galaxy-labels')!);
 const galaxyToggle = document.querySelector<HTMLButtonElement>('#galaxy-toggle')!;
 const galaxyDestination = document.querySelector<HTMLSelectElement>('#galaxy-destination')!;
 const galaxyManage = document.querySelector<HTMLButtonElement>('#manage-galaxy')!;
@@ -336,11 +336,12 @@ function updateBillboards() {
 }
 
 function resize() {
-  // The card and canvas occupy separate areas, even at the closest zoom.
-  host.style.top = `${focusCard.offsetTop + focusCard.offsetHeight + 12}px`;
+  // Keep the selected article centered over the orbit viewport, while leaving
+  // the bottom status bar outside the scene.
+  host.style.top = '0px';
   const width = host.clientWidth || innerWidth; const height = host.clientHeight || innerHeight;
+  focusCard.style.top = `${height / 2}px`;
   const aspect = width / height;
-  galaxy.resize(aspect);
   const scale = THREE.MathUtils.clamp(aspect, .65, 1);
   if (scale !== orbitScale) {
     orbitScale = scale;
@@ -355,6 +356,7 @@ function resize() {
   renderer.setPixelRatio(Math.min(devicePixelRatio, settings.renderScale));
   camera.aspect = width / height; camera.updateProjectionMatrix(); renderer.setSize(width, height, false);
   renderer.domElement.getBoundingClientRect && (canvasBounds = renderer.domElement.getBoundingClientRect());
+  galaxy.resize(aspect, canvasBounds);
   placeCamera();
 }
 
@@ -401,6 +403,7 @@ function animate(now = performance.now()) {
     framesRendered++;
     if (moving) rafId = requestAnimationFrame(animate);
     else if (approaching) enterSystem(approaching);
+    else if (galaxy.hasIdleAnimation) rafId = requestAnimationFrame(animate);
     return;
   }
   if (lastRenderTime) {
@@ -1116,8 +1119,11 @@ function showGalaxy(open = !galaxyMap) {
     const minY = Math.min(...systems.map(({ y }) => y));
     const maxY = Math.max(...systems.map(({ y }) => y));
     const aspect = host.clientWidth / Math.max(1, host.clientHeight);
+    const systemSize = Math.max(...systems.map((system) => Math.min(2.62, (1.18 + .13 * Math.log1p(metrics.get(system.id)?.total ?? 0) + .08 * Math.log1p(system.feedIds.length) + .07 * Math.log1p(metrics.get(system.id)?.fresh ?? 0)) * 1.28)));
+    const margin = 1.6 + systemSize * 3.25;
+    const halfFov = Math.tan(THREE.MathUtils.degToRad(galaxy.camera.fov / 2));
     Object.assign(galaxy.target, { x: (minX + maxX) / 2, y: (minY + maxY) / 2,
-      distance: THREE.MathUtils.clamp(Math.max((maxX - minX + 12) / aspect, maxY - minY + 12) * 1.6, 46, 12000) });
+      distance: THREE.MathUtils.clamp(Math.max(((maxX - minX) / 2 + margin) / (aspect * halfFov), ((maxY - minY) / 2 + margin) / halfFov) * 1.08, 18, 12000) });
     galaxyDestination.value = '';
   }
   if (wasOpen && !galaxyMap) {
@@ -1156,6 +1162,7 @@ function enterSystem(system: PlanetarySystem, record = true, observation?: Obser
 
 function approachSystem(system: PlanetarySystem) {
   approaching = system;
+  galaxy.setCurrent(system.id);
   Object.assign(galaxy.target, { x: system.x, y: system.y, distance: 5 });
   wakeRenderer();
 }
@@ -1171,6 +1178,7 @@ galaxyDestination.addEventListener('change', () => {
 function drawGalaxy() {
   const previousValue = galaxyDestination.value;
   galaxy.setSystems(galaxyLayout.systems, metrics, showRoutes);
+  galaxy.setCurrent(currentSystem.id === 'classic' ? undefined : currentSystem.id);
   const groups = new Map<string, HTMLOptGroupElement>();
   galaxyDestination.replaceChildren(new Option('惑星系を選択', ''));
   for (const system of galaxyLayout.systems) {
@@ -1432,6 +1440,7 @@ renderer.domElement.addEventListener('pointerdown', (event) => { pointerDownX = 
 renderer.domElement.addEventListener('pointermove', (event) => {
   if (galaxyMap) {
     if (dragging) {
+      galaxy.setHovered(undefined);
       if (Math.abs(event.clientX - pointerDownX) > 5 || Math.abs(event.movementY) > 5) dragMoved = true;
       if (dragMoved) {
         approaching = undefined;
@@ -1439,13 +1448,17 @@ renderer.domElement.addEventListener('pointermove', (event) => {
         pointerX = event.clientX;
         wakeRenderer();
       }
+    } else {
+      const picked = galaxy.pick(event.clientX, event.clientY, canvasBounds);
+      if (galaxy.setHovered(picked?.id)) wakeRenderer();
+      renderer.domElement.style.cursor = picked ? 'pointer' : 'grab';
     }
     return;
   }
   if (dragging) { const now = performance.now(); const dx = event.clientX - pointerX; const elapsed = Math.max(1, now - pointerTime); if (Math.abs(event.clientX - pointerDownX) > 5) dragMoved = true; pointerX = event.clientX; pointerTime = now; dragAngle += dx * .006; dragVelocity = dx * .006 / (elapsed / 1000); wakeRenderer(); return; }
   targetX = (event.clientX / innerWidth - .5) * 2; hoverX = event.clientX; hoverY = event.clientY; pointerOverScene = true; pendingHover = true; wakeRenderer();
 });
-renderer.domElement.addEventListener('pointerleave', () => { pointerOverScene = false; pendingHover = false; setHovered(-1); renderer.domElement.style.cursor = 'grab'; });
+renderer.domElement.addEventListener('pointerleave', () => { pointerOverScene = false; pendingHover = false; setHovered(-1); if (galaxy.setHovered(undefined)) wakeRenderer(); renderer.domElement.style.cursor = 'grab'; });
 renderer.domElement.addEventListener('pointerup', () => { dragging = false; if (dragMoved) rememberLocation(); renderer.domElement.style.cursor = hovered >= 0 ? 'pointer' : 'grab'; });
 renderer.domElement.addEventListener('pointercancel', () => { dragging = false; });
 renderer.domElement.addEventListener('click', (event) => {
@@ -1533,6 +1546,7 @@ pane.on('change', () => { localStorage.setItem('bfeed-playground-settings', JSON
 if (import.meta.env.DEV || demoMode || perfMode) window.__BFEED__ = {
   settings, getItems: () => items, setCount: async (count) => { const previousCount = mesh?.count || 0; settings.count = count; await ensureCount(count); rebuild({ data: false, positions: false, rings: false, camera: false, tilesFrom: Math.min(previousCount, count) }); renderEntriesList(); pane.refresh(); }, openMedia, closeMedia, getWindowIds: () => [...detailWindows.keys()], getSelectedIds: () => [...selectedIds], getSelectionFlag: (index) => (mesh?.geometry.getAttribute('itemSelected') as THREE.InstancedBufferAttribute | undefined)?.getX(index) ?? 0, getViewMode: () => viewMode, getCardWorldQuaternion: (index) => { if (!mesh || index < 0 || index >= mesh.count) return null; const matrix = new THREE.Matrix4(); mesh.getMatrixAt(index, matrix); mesh.updateMatrixWorld(true); matrix.premultiply(mesh.matrixWorld); return new THREE.Quaternion().setFromRotationMatrix(matrix).toArray(); }, getDrawCalls: () => renderer.info.render.calls, getFrameCount: () => framesRendered, getFrameStats: () => { const values = Array.from(frameIntervalSamples.subarray(0, frameIntervalCount)).sort((a, b) => a - b); return { samples: values.length, medianMs: values.length ? values[Math.floor((values.length - 1) / 2)] : 0, p95Ms: values.length ? values[Math.min(values.length - 1, Math.ceil(values.length * .95) - 1)] : 0 }; }, getRendererMemory: () => ({ geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures }),
   getOrbitState: () => ({ x: orbitGroup.rotation.x, y: orbitGroup.rotation.y, cameraX: camera.position.x, cameraY: camera.position.y, cameraZ: camera.position.z }),
+  getGalaxyStats: () => galaxy.getRenderStats(),
   getItemScreenPoint: (index) => {
     if (!mesh || index < 0 || index >= mesh.count) return null;
     const point = projectItem(index); return point ? { x: point.centerX, y: point.centerY } : null;

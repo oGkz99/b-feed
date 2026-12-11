@@ -35,7 +35,7 @@ main.list-mode #scene,main.list-mode .focus-card,main.list-mode .load-more{visib
 @media(max-width:620px){.focus-card{width:247px;height:222px;padding:8px}.focus-card img{height:158px}.focus-card span{font-size:10px}.focus-card strong{font-size:12px}}
 
 main{min-height:0;height:calc(100dvh - var(--masthead-height))}
-.focus-card{top:34px;transform:translateX(-50%);max-height:52%;max-width:calc(100% - 24px)}
+.focus-card{top:50%;transform:translate(-50%,-50%);max-height:52%;max-width:calc(100% - 24px)}
 .focus-card img{min-height:0;flex:1}
 .focus-card span,.focus-card strong{flex:none}
 #scene{bottom:72px}
@@ -46,6 +46,19 @@ main{min-height:0;height:calc(100dvh - var(--masthead-height))}
 #galaxy-minimap button[aria-current=true]{outline:1px solid #fff}
 #galaxy-destination{max-width:42vw;background:#10172d;color:#dce4fa}
 main.galaxy-map .focus-card,main.galaxy-map .load-more,main.galaxy-map #scene-loading,main.galaxy-map #object-count{visibility:hidden}
+main.galaxy-map #galaxy-labels{display:block}
+#galaxy-labels{display:none;position:absolute;inset:0;z-index:3;overflow:hidden;pointer-events:none}
+.galaxy-destination{position:absolute;display:none;transform:translate(-50%,0);min-width:96px;max-width:190px;padding:4px 7px 5px 6px;border-left:2px solid #7deaff;background:linear-gradient(90deg,#091326e8,#0b1228ad 78%,transparent);color:#dce4fa;text-shadow:0 1px 3px #000;font:10px 'Courier New',monospace;white-space:nowrap;transition:opacity .12s ease,border-color .12s ease}
+.galaxy-destination:before{content:"";position:absolute;left:-4px;top:-5px;width:6px;height:6px;transform:rotate(45deg);background:#b3d6ff;border:1px solid #080d20}
+.galaxy-destination i{display:none}
+.galaxy-destination span{display:block;overflow:hidden;text-overflow:ellipsis}
+.galaxy-destination strong{display:block;max-width:176px;overflow:hidden;text-overflow:ellipsis;font-weight:700;letter-spacing:.4px}
+.galaxy-destination small{display:block;margin-top:2px;color:#89a2c8;font-size:8px;letter-spacing:.7px}
+.galaxy-destination.is-compact{min-width:0;padding:2px 4px;border-left-width:1px;background:#0913269c;font-size:8px;opacity:.78}
+.galaxy-destination.is-compact small{display:none}
+.galaxy-destination.is-hovered,.galaxy-destination.is-current{z-index:2;border-color:#edff72;color:#edff72;opacity:1}
+.galaxy-destination.is-current{border-left-width:3px;background:linear-gradient(90deg,#12213af2,#0b1228cf 78%,transparent)}
+.galaxy-destination.has-unread:before{background:#edff72;box-shadow:0 0 9px #edff72}
 main.galaxy-map #scene{top:66px!important}
 main.galaxy-map ~ #controls{display:none}
 #galaxy-editor{width:min(540px,calc(100% - 24px));max-height:calc(100dvh - 24px);background:#0b1228;color:#dce4fa;border:1px solid #7deaff9c}
@@ -54,7 +67,7 @@ main.galaxy-map ~ #controls{display:none}
 #galaxy-editor input,#galaxy-editor select{min-width:0;background:#10172d;color:#dce4fa;border:1px solid #596584;padding:5px}
 .player-routes{flex:none;width:100%;color:#a5c7e8;font-size:12px}
 .player-routes button{max-width:100%;overflow:hidden;text-overflow:ellipsis}
-@media(max-width:620px){#controls{bottom:auto}#galaxy-navigation{top:46px;left:10px;right:10px}.focus-card{top:94px;max-height:39%}#galaxy-minimap{top:112px;width:98px;height:68px}}
+@media(max-width:620px){#controls{bottom:auto}#galaxy-navigation{top:46px;left:10px;right:10px}.focus-card{max-height:39%}#galaxy-minimap{top:112px;width:98px;height:68px}}
 @media(max-width:620px) and (max-height:560px){
   #app{--masthead-height:112px}
   .focus-card{max-height:130px}
