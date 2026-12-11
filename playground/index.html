@@ -23,6 +23,20 @@
         <button id="open-subscriptions" class="action-button">購読管理 ☷</button>
       </header>
       <main>
+        <nav id="galaxy-navigation" aria-label="銀河探索">
+          <button id="galaxy-toggle" class="action-button" type="button" disabled>銀河全体</button>
+          <select id="galaxy-destination" aria-label="惑星系へ移動" hidden></select>
+          <button id="manage-galaxy" class="action-button" type="button" hidden>惑星系を管理</button>
+          <span id="galaxy-location" aria-live="polite">従来の惑星系</span>
+          <button id="galaxy-back" class="action-button" type="button" aria-label="探索履歴を戻る" disabled>←</button>
+          <button id="galaxy-forward" class="action-button" type="button" aria-label="探索履歴を進む" disabled>→</button>
+          <button id="galaxy-save-point" class="action-button" type="button">観測地点を保存</button>
+          <select id="galaxy-points" aria-label="保存した観測地点"></select>
+          <button id="galaxy-map-toggle" class="action-button" type="button" aria-pressed="true">ミニマップ</button>
+          <button id="galaxy-drift" class="action-button" type="button" aria-pressed="false">漂流</button>
+          <button id="galaxy-routes" class="action-button" type="button" aria-pressed="true">航路</button>
+        </nav>
+        <div id="galaxy-minimap" aria-label="惑星系のミニマップ" hidden></div>
         <div class="scene-label"><span>文化の軌道観測所 / ORBITAL INDEX</span><span id="object-count">OBJECTS · 0</span></div>
         <section id="scene" aria-label="文化コンテンツの軌道">
           <div id="scene-loading">軌道を準備中…</div>
@@ -40,6 +54,8 @@
             <select id="media-filter" aria-label="メディア種別"><option value="ALL">全メディア</option><option value="VIDEO">映像</option><option value="AUDIO">音楽</option><option value="IMAGE">画像</option><option value="ARTICLE">記事</option></select>
             <button id="view-toggle" type="button">一覧表示</button>
             <button id="refresh-feeds" type="button">購読先を更新</button>
+            <select id="explore-time" aria-label="期間"><option value="">全期間</option><option value="recent">新着7日間</option><option value="older">1年以上前</option><option value="year">年を指定</option></select>
+            <input type="number" id="explore-year" min="1900" max="2100" aria-label="公開年" hidden>
           </div>
           <span>気になったものに、まず触れてみる。 横ドラッグで宇宙を回転。</span>
           <span id="perf">FPS -- · WEBGL</span>
@@ -47,6 +63,30 @@
         <section id="entries-list" aria-label="記事一覧" hidden></section>
       </main>
       <div id="detail-windows" aria-label="開いている作品"></div>
+      <dialog id="galaxy-editor" aria-labelledby="galaxy-editor-title">
+        <h2 id="galaxy-editor-title">惑星系の管理</h2>
+        <button id="galaxy-import-categories" class="action-button" type="button">Minifluxのカテゴリを取り込む</button>
+        <form id="galaxy-edit-form">
+          <label>編集する惑星系 <select name="system"></select></label>
+          <label>名前 <input name="name" required maxlength="80"></label>
+          <label>色 <input type="color" name="color"></label>
+          <label>X座標 <input type="number" name="x" min="-1000" max="1000" step="any" required></label>
+          <label>Y座標 <input type="number" name="y" min="-1000" max="1000" step="any" required></label>
+          <label>軌道数 <input type="number" name="orbitCount" min="2" max="10" value="5" required></label>
+          <label>星座 <input name="constellation" maxlength="80"></label>
+          <label>購読先 <select name="feeds" multiple size="6"></select></label>
+          <div class="discovery-actions">
+            <button class="action-button primary">保存</button>
+            <button type="button" data-action="copy" class="action-button">複製</button>
+            <button type="button" data-action="split" class="action-button">選択した購読先を分割</button>
+            <button type="button" data-action="delete" class="action-button">配置を削除</button>
+          </div>
+          <label>統合先 <select name="merge"></select></label>
+          <button type="button" data-action="merge" class="action-button">統合</button>
+          <button type="button" data-action="close" class="action-button">閉じる</button>
+          <p role="status" id="galaxy-editor-status"></p>
+        </form>
+      </dialog>
       <section id="discovery" class="discovery" aria-label="購読先を発掘" hidden>
         <div class="discovery-head"><div><small>B-FEED SOURCE LAB</small><h2>購読先を発掘</h2></div><button id="close-discovery" class="close-button" aria-label="閉じる">×</button></div>
         <p>Discord JSONやURLから候補を集め、Minifluxで検証してから登録します。JSONはこのPCのB-feedだけで処理します。</p>

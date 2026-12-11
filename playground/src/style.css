@@ -33,3 +33,25 @@ main.list-mode #scene,main.list-mode .focus-card,main.list-mode .load-more{visib
 .focus-card span{font-size:11px}
 .focus-card strong{font-size:15px}
 @media(max-width:620px){.focus-card{width:247px;height:222px;padding:8px}.focus-card img{height:158px}.focus-card span{font-size:10px}.focus-card strong{font-size:12px}}
+
+main{min-height:0;height:calc(100dvh - var(--masthead-height))}
+.focus-card{top:34px;transform:translateX(-50%);max-height:52%;max-width:calc(100% - 24px)}
+.focus-card img{min-height:0;flex:1}
+.focus-card span,.focus-card strong{flex:none}
+#scene{bottom:72px}
+#galaxy-navigation{position:absolute;top:30px;left:12px;z-index:3;display:flex;gap:6px;align-items:center;flex-wrap:wrap;color:#dce4fa;font:11px 'Courier New',monospace}
+#galaxy-navigation .action-button:disabled{opacity:.45;cursor:default}
+#galaxy-minimap{position:absolute;z-index:3;top:70px;right:12px;width:130px;height:92px;background:#080d20e8;border:1px solid #7deaff65}
+#galaxy-minimap button{position:absolute;width:10px;height:10px;padding:0;border:1px solid #080d20;border-radius:50%;transform:translate(-50%,-50%);cursor:pointer}
+#galaxy-minimap button[aria-current=true]{outline:1px solid #fff}
+#galaxy-destination{max-width:42vw;background:#10172d;color:#dce4fa}
+main.galaxy-map .focus-card,main.galaxy-map .load-more,main.galaxy-map #scene-loading,main.galaxy-map #object-count{visibility:hidden}
+main.galaxy-map #scene{top:66px!important}
+main.galaxy-map ~ #controls{display:none}
+#galaxy-editor{width:min(540px,calc(100% - 24px));max-height:calc(100dvh - 24px);background:#0b1228;color:#dce4fa;border:1px solid #7deaff9c}
+#galaxy-editor form{display:grid;gap:8px}
+#galaxy-editor label{display:grid;grid-template-columns:10em minmax(0,1fr);align-items:center;gap:4px}
+#galaxy-editor input,#galaxy-editor select{min-width:0;background:#10172d;color:#dce4fa;border:1px solid #596584;padding:5px}
+.player-routes{flex:none;width:100%;color:#a5c7e8;font-size:12px}
+.player-routes button{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:620px){#controls{bottom:auto}#galaxy-navigation{top:46px;left:10px;right:10px}.focus-card{top:94px;max-height:39%}#galaxy-minimap{top:112px;width:98px;height:68px}}

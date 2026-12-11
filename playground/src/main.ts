@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { Pane } from 'tweakpane';
 import { addFeed, api, getRandom, jsonPost, listEntries, listFeeds, refreshFeed, refreshFeeds, setFeedCategory, setFeedDisabled, updateEntry, type Channel, type EntryPage, type EntryStatus, type FeedItem, type FeedSubscription, type MediaKind } from './api';
 import './style.css';
+import { GalaxyView, type GalaxyLayout, type GalaxyPosition, type PlanetarySystem } from './galaxy';
+import { setupGalaxyEditor } from './galaxy-editor';
 
 type Settings = {
   count: number; orbitCount: number; radius: number; spread: number; speed: number;
@@ -23,9 +25,54 @@ const atlasGrid = 24;
 const atlasCell = 32;
 const atlasLimit = atlasGrid * atlasGrid;
 const host = document.querySelector<HTMLDivElement>('#scene')!;
+const focusCard = document.querySelector<HTMLButtonElement>('#focus-card')!;
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(42, 1, .1, 100);
+const galaxy = new GalaxyView();
+const galaxyToggle = document.querySelector<HTMLButtonElement>('#galaxy-toggle')!;
+const galaxyDestination = document.querySelector<HTMLSelectElement>('#galaxy-destination')!;
+const galaxyManage = document.querySelector<HTMLButtonElement>('#manage-galaxy')!;
+const galaxyLocation = document.querySelector<HTMLElement>('#galaxy-location')!;
+let galaxyMap = false;
+let approaching: PlanetarySystem | undefined;
+const classicSystem: PlanetarySystem = { id: 'classic', name: '従来の惑星系', x: 0, y: 0, color: '#edff72', feedIds: [], orbitCount: 5 };
+const unclassifiedSystem: PlanetarySystem = { id: 'unclassified', name: '未分類', x: -12, y: -10, color: '#8f9eca', feedIds: [], orbitCount: 4 };
+let galaxyLayout: GalaxyLayout = { revision: 0, systems: [classicSystem, unclassifiedSystem] };
+let activeSystemId: string | undefined;
+const timeFilter = document.querySelector<HTMLSelectElement>('#explore-time')!;
+const yearFilter = document.querySelector<HTMLInputElement>('#explore-year')!;
+function getPeriod() {
+  const now = Math.floor(Date.now() / 1000);
+  if (timeFilter.value === 'recent') return { after: now - 7 * 86400 };
+  if (timeFilter.value === 'older') return { before: now - 365 * 86400 };
+  if (timeFilter.value === 'year' && yearFilter.value && yearFilter.validity.valid) {
+    const year = yearFilter.valueAsNumber;
+    return { after: Date.UTC(year, 0, 1) / 1000, before: Date.UTC(year + 1, 0, 1) / 1000 };
+  }
+}
+timeFilter.addEventListener('change', () => {
+  yearFilter.hidden = timeFilter.value !== 'year';
+  if (!yearFilter.hidden && !yearFilter.value) yearFilter.value = String(new Date().getFullYear());
+  void loadEntries(true);
+});
+yearFilter.addEventListener('change', () => { if (yearFilter.validity.valid) void loadEntries(true); });
+let currentSystem = classicSystem;
+type Observation = { systemId: string | null; map: GalaxyPosition; zoom: number; angle: number; pan?: [number, number, number]; search: string; status: EntryStatus; period?: string; year?: string; media?: typeof activeMediaKind; feedId?: number | null; category?: number | null };
+const history: Observation[] = [];
+let historyIndex = -1;
+let showMinimap = localStorage.getItem('bfeed-galaxy-minimap') !== 'off';
+let showRoutes = localStorage.getItem('bfeed-galaxy-routes') !== 'off';
+const metrics = new Map<string, { total: number; unread: number; fresh: number }>();
+let galaxyCounters: { reads: Record<string, number>; unreads: Record<string, number> } = { reads: {}, unreads: {} };
+const minimap = document.querySelector<HTMLElement>('#galaxy-minimap')!;
+const back = document.querySelector<HTMLButtonElement>('#galaxy-back')!;
+const forward = document.querySelector<HTMLButtonElement>('#galaxy-forward')!;
+const pointList = document.querySelector<HTMLSelectElement>('#galaxy-points')!;
+const camera = new THREE.PerspectiveCamera(42, 1, .1, 320);
 camera.position.set(0, 10, 22); camera.lookAt(0, 0, 0);
+const orbitPan = new THREE.Vector3();
+const orbitPanTarget = new THREE.Vector3();
+const orbitCameraDirection = new THREE.Vector3(0, .41, .91);
+const wheelBasis = new THREE.Vector3();
 const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'low-power' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, .85)); renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.domElement.setAttribute('aria-label', 'Animated orbital thumbnails');
@@ -51,8 +98,11 @@ let nextWindowZ = 30;
 let hovered = -1; let focusIndex = -1; let mouseX = 0; let targetX = 0; let fpsCount = 0; let fpsTime = performance.now();
 let thumbnailLoadJobs = 0;
 let offset = 0; let hasMore = false; let totalItems = 0; let loading = false; let dragAngle = 0; let dragVelocity = 0; let pointerX = 0; let pointerTime = 0; let dragMoved = false; let dragging = false;
+let pendingEntryReset = false;
 let rafId = 0; let pendingHover = false; let pointerOverScene = false; let hoverX = 0; let hoverY = 0; let lastHoverTime = 0; let lastRenderTime = 0; let framesRendered = 0;
 let cameraDistance = settings.cameraDistance; let zoomSaveTimer = 0;
+let orbitScale = 1;
+let cameraFit = 1;
 const frameIntervalSamples = new Float32Array(120); let frameIntervalCount = 0; let frameIntervalCursor = 0;
 let activeCategory: number | null = null; let currentSearch = ''; let tileRequestId = 0; let lastLoadMore = -Infinity;
 const storedFeedId = Number(localStorage.getItem('bfeed-feed-id'));
@@ -101,6 +151,7 @@ function setTileImage(image: Thumbnail, index: number) {
 }
 
 async function loadTileImages(startIndex = 0) {
+  if (galaxyMap) return;
   const requestId = ++tileRequestId;
   const visible = items.slice(startIndex, Math.min(settings.count, atlasLimit));
   const pending = visible.map((_, index) => index); let completed = 0;
@@ -166,7 +217,7 @@ function disposeMaterial(material: THREE.Material | THREE.Material[]) {
 }
 
 function createMesh() {
-  if (mesh) { scene.remove(mesh); mesh.geometry.dispose(); disposeMaterial(mesh.material); }
+  if (mesh) { scene.remove(mesh); mesh.geometry.dispose(); disposeMaterial(mesh.material); mesh.dispose(); }
   const visible = items.slice(0, settings.count); const geometry = new THREE.PlaneGeometry(1, 1);
   itemIndices.clear(); visible.forEach((item, index) => itemIndices.set(item.id, index));
   const offsets = new Float32Array(visible.length * 2); const kinds = new Float32Array(visible.length);
@@ -232,19 +283,24 @@ function createMesh() {
 
 function kindCode(kind: MediaKind) { return kind === 'VIDEO' ? 1 : kind === 'AUDIO' ? 2 : kind === 'ARTICLE' ? 3 : 4; }
 
+function orbitCount() {
+  return currentSystem.id === 'classic' ? settings.orbitCount : currentSystem.orbitCount;
+}
+
 function buildRings() {
   rings.forEach((ring) => { orbitGroup.remove(ring); ring.geometry.dispose(); disposeMaterial(ring.material); }); rings = [];
-  for (let index = 0; index < settings.orbitCount; index++) {
-    const radius = settings.radius + index * settings.spread;
+  for (let index = 0; index < orbitCount(); index++) {
+    const radius = (settings.radius + index * settings.spread) * orbitScale;
     const points = Array.from({ length: 181 }, (_, step) => { const angle = step / 180 * Math.PI * 2; return new THREE.Vector3(Math.cos(angle) * radius, Math.sin(angle) * Math.sin(settings.tilt + index * .08), Math.sin(angle) * radius); });
-    const ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(points), new THREE.LineBasicMaterial({ color: settings.orbitColor, transparent: true, opacity: .2 }));
+    const color = currentSystem.id === 'classic' ? settings.orbitColor : currentSystem.color;
+    const ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(points), new THREE.LineBasicMaterial({ color, transparent: true, opacity: .2 }));
     orbitGroup.add(ring); rings.push(ring);
   }
 }
 
 function assignOrbits() {
   const random = randomGenerator(settings.seed);
-  items = items.map((item, index) => ({ ...item, color: colors[index % colors.length], phase: random() * Math.PI * 2, orbit: Math.floor(random() * settings.orbitCount), height: (random() - .5) * .6, drift: random() * 6 + 1, spin: (random() - .5) * .8 }));
+  items = items.map((item, index) => ({ ...item, color: colors[index % colors.length], phase: random() * Math.PI * 2, orbit: Math.floor(random() * orbitCount()), height: (random() - .5) * .6, drift: random() * 6 + 1, spin: (random() - .5) * .8 }));
 }
 
 function rebuild(options: { data?: boolean; positions?: boolean; rings?: boolean; camera?: boolean; tilesFrom?: number } = { data: true, positions: true, rings: true, camera: true }) {
@@ -263,8 +319,13 @@ function rebuild(options: { data?: boolean; positions?: boolean; rings?: boolean
 
 function updateCamera() {
   cameraDistance = settings.cameraDistance;
-  camera.position.set(0, cameraDistance * .41, cameraDistance * .91);
-  camera.lookAt(0, 0, 0); camera.updateMatrixWorld(true);
+  placeCamera();
+}
+
+function placeCamera() {
+  const distance = cameraDistance * cameraFit;
+  camera.position.copy(orbitPan).addScaledVector(orbitCameraDirection, distance);
+  camera.lookAt(orbitPan); camera.updateMatrixWorld(true);
 }
 
 function updateBillboards() {
@@ -275,32 +336,45 @@ function updateBillboards() {
 }
 
 function resize() {
+  // The card and canvas occupy separate areas, even at the closest zoom.
+  host.style.top = `${focusCard.offsetTop + focusCard.offsetHeight + 12}px`;
   const width = host.clientWidth || innerWidth; const height = host.clientHeight || innerHeight;
+  const aspect = width / height;
+  galaxy.resize(aspect);
+  const scale = THREE.MathUtils.clamp(aspect, .65, 1);
+  if (scale !== orbitScale) {
+    orbitScale = scale;
+    buildRings();
+  }
+  const outerRadius = (settings.radius + (orbitCount() - 1) * settings.spread) * orbitScale;
+  const halfFov = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const padding = settings.cardSize + settings.float + .5;
+  const distance = Math.max((outerRadius * 1.12 + padding) / (halfFov * aspect),
+    outerRadius * .75 + (outerRadius * .55 + padding) / halfFov);
+  cameraFit = THREE.MathUtils.clamp(distance / defaults.cameraDistance, .4, 3);
   renderer.setPixelRatio(Math.min(devicePixelRatio, settings.renderScale));
   camera.aspect = width / height; camera.updateProjectionMatrix(); renderer.setSize(width, height, false);
   renderer.domElement.getBoundingClientRect && (canvasBounds = renderer.domElement.getBoundingClientRect());
-  camera.updateMatrixWorld(true);
+  placeCamera();
 }
 
 function update(time: number, delta: number) {
   mouseX += (targetX - mouseX) * .035;
   if (!dragging && Math.abs(dragVelocity) > 0.00002) { dragAngle += dragVelocity * delta; dragVelocity *= Math.exp(-4.2 * delta); }
   const zoomDelta = settings.cameraDistance - cameraDistance;
-  if (Math.abs(zoomDelta) > .015) {
-    cameraDistance += zoomDelta * (1 - Math.exp(-8 * delta));
-    camera.position.set(0, cameraDistance * .41, cameraDistance * .91);
-    camera.lookAt(0, 0, 0); camera.updateMatrixWorld(true);
-  } else if (zoomDelta !== 0) {
-    cameraDistance = settings.cameraDistance;
-    camera.position.set(0, cameraDistance * .41, cameraDistance * .91);
-    camera.lookAt(0, 0, 0); camera.updateMatrixWorld(true);
+  const panDistance = orbitPan.distanceToSquared(orbitPanTarget);
+  if (zoomDelta !== 0 || panDistance > 0) {
+    const fraction = Math.abs(zoomDelta) > .015 || panDistance > .000225 ? 1 - Math.exp(-8 * delta) : 1;
+    cameraDistance += zoomDelta * fraction;
+    orbitPan.lerp(orbitPanTarget, fraction);
+    placeCamera();
   }
   if (mesh?.material instanceof THREE.ShaderMaterial) {
     const uniforms = mesh.material.uniforms;
     uniforms.uTime.value = time; uniforms.uGlow.value = settings.shaderStrength;
     uniforms.uSpeed.value = settings.speed; uniforms.uFloat.value = settings.float;
-    uniforms.uTilt.value = settings.tilt; uniforms.uRadius.value = settings.radius;
-    uniforms.uSpread.value = settings.spread; uniforms.uCardSize.value = settings.cardSize;
+    uniforms.uTilt.value = settings.tilt; uniforms.uRadius.value = settings.radius * orbitScale;
+    uniforms.uSpread.value = settings.spread * orbitScale; uniforms.uCardSize.value = settings.cardSize;
     uniforms.uOrbitRotation.value = dragAngle + mouseX * settings.mouseTilt;
     uniforms.uMediaFilter.value = activeMediaKind === 'ALL' ? 0 : kindCode(activeMediaKind);
   }
@@ -320,13 +394,22 @@ function animate(now = performance.now()) {
   const cap = thumbnailLoadJobs > 0 || settings.count > 200 ? Math.min(configuredCap, 15) : configuredCap;
   if (lastRenderTime && now - lastRenderTime < 1000 / cap - 1) { rafId = requestAnimationFrame(animate); return; }
   const elapsed = lastRenderTime ? Math.min((now - lastRenderTime) / 1000, .1) : 1 / cap;
+  if (galaxyMap) {
+    lastRenderTime = now;
+    const moving = galaxy.step(elapsed);
+    renderer.render(galaxy.scene, galaxy.camera);
+    framesRendered++;
+    if (moving) rafId = requestAnimationFrame(animate);
+    else if (approaching) enterSystem(approaching);
+    return;
+  }
   if (lastRenderTime) {
     const interval = now - lastRenderTime;
     if (interval < 1000) { frameIntervalSamples[frameIntervalCursor] = interval; frameIntervalCursor = (frameIntervalCursor + 1) % frameIntervalSamples.length; frameIntervalCount = Math.min(frameIntervalCount + 1, frameIntervalSamples.length); }
   }
   lastRenderTime = now; clock.getDelta(); update(clock.elapsedTime, elapsed); renderer.render(scene, camera); fpsCount++; framesRendered++;
   const frameTime = performance.now(); if (frameTime - fpsTime > 600) { document.querySelector('#perf')!.textContent = `FPS ${Math.round(fpsCount * 1000 / (frameTime - fpsTime))} · WEBGL`; fpsCount = 0; fpsTime = frameTime; }
-  if (Math.abs(settings.speed) > .0001 || settings.float > .0001 || Math.abs(settings.cameraDistance - cameraDistance) > .015 || Math.abs(dragVelocity) > .00002 || pendingHover ||
+  if (Math.abs(settings.speed) > .0001 || settings.float > .0001 || Math.abs(settings.cameraDistance - cameraDistance) > .015 || orbitPan.distanceToSquared(orbitPanTarget) > .000225 || Math.abs(dragVelocity) > .00002 || pendingHover ||
       (pointerOverScene && hovered >= 0) || (settings.mouseTilt > .0001 && Math.abs(targetX - mouseX) > .002)) {
     rafId = requestAnimationFrame(animate);
   }
@@ -344,7 +427,7 @@ const projectedCardScratch: ScreenCard = { centerX: 0, centerY: 0, left: 0, righ
 
 function projectItem(index: number, time = clock.elapsedTime): ScreenCard | null {
   const item = items[index]; if (!item) return null;
-  const radius = settings.radius + item.orbit * settings.spread;
+  const radius = (settings.radius + item.orbit * settings.spread) * orbitScale;
   const angle = item.phase + time * settings.speed * (.35 + item.orbit * .12);
   centerScratch.set(
     Math.cos(angle) * radius,
@@ -400,7 +483,7 @@ function hitTest(x: number, y: number) {
     if (!screen) continue;
     const width = Math.max(44, screen.right - screen.left + 12); const height = Math.max(44, screen.bottom - screen.top + 12);
     const centerX = (screen.left + screen.right) / 2; const centerY = (screen.top + screen.bottom) / 2;
-    if (screen && screen.depth < nearestDepth && Math.abs(x - centerX) <= width / 2 && Math.abs(y - centerY) <= height / 2) {
+    if (screen.depth > camera.near && screen.depth < nearestDepth && Math.abs(x - centerX) <= width / 2 && Math.abs(y - centerY) <= height / 2) {
       nearest = index; nearestDepth = screen.depth;
     }
   }
@@ -551,7 +634,44 @@ function openMedia(index: number) {
     const article = document.createElement('div'); article.className = 'article-preview'; article.textContent = item.summary || '本文プレビューはありません。元サイトを開いてください。'; content.append(article);
   }
   content.append(external);
+  if (showRoutes) appendRelated(content, item);
   if (item.status !== 'read') persistEntryState(item, { status: 'read' });
+}
+
+function appendRelated(content: HTMLElement, item: FeedItem) {
+  const tokens = new Set(item.title.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []);
+  const related = items.filter(({ id }) => id !== item.id).map((candidate) => ({
+    candidate,
+    score: candidate.tags.filter((tag) => item.tags.includes(tag)).length * 3
+      + Number(candidate.feedId !== null && candidate.feedId === item.feedId) * 3
+      + (candidate.title.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter((term) => tokens.has(term)).length * 2
+      + Number(candidate.kind === item.kind),
+  })).filter(({ score }) => score > 0).sort((a, b) => b.score - a.score).slice(0, 4);
+  const systems = galaxyLayout.systems.filter((system) => item.feedId !== null && system.feedIds.includes(item.feedId));
+  if (!related.length && !systems.length) return;
+  const routes = document.createElement('details');
+  routes.className = 'player-routes';
+  const title = document.createElement('summary');
+  title.textContent = '関連する作品と惑星系';
+  routes.append(title);
+  for (const { candidate } of related) {
+    const button = document.createElement('button');
+    button.className = 'action-button';
+    button.textContent = candidate.title;
+    button.addEventListener('click', () => {
+      const index = items.findIndex(({ id }) => id === candidate.id);
+      if (index >= 0) openMedia(index);
+    });
+    routes.append(button);
+  }
+  for (const system of systems) {
+    const button = document.createElement('button');
+    button.className = 'action-button';
+    button.textContent = `惑星系へ移動 · ${system.name}`;
+    button.addEventListener('click', () => { showGalaxy(true); approachSystem(system); });
+    routes.append(button);
+  }
+  content.append(routes);
 }
 
 function youtubeId(value: string) {
@@ -600,6 +720,9 @@ function exportSettings() {
 function applyBackground() { document.documentElement.style.setProperty('--space-color', settings.background); }
 
 const pane = new Pane({ title: 'ORBIT CONTROLS', container: document.querySelector<HTMLDivElement>('#controls')! });
+const compactControls = matchMedia('(max-width: 620px)');
+pane.expanded = !compactControls.matches;
+compactControls.addEventListener('change', ({ matches }) => { pane.expanded = !matches; });
 pane.addBinding(settings, 'count', { min: 20, max: 500, step: 10, label: '表示数' }).on('change', async ({ value }) => { const previousCount = mesh?.count || 0; await ensureCount(value); rebuild({ data: false, positions: false, rings: false, camera: false, tilesFrom: Math.min(previousCount, value) }); });
 pane.addBinding(settings, 'orbitCount', { min: 2, max: 10, step: 1, label: '軌道数' }).on('change', () => rebuild({ data: false, positions: true, rings: true, camera: false }));
 pane.addBinding(settings, 'radius', { min: 2, max: 10, step: .1, label: '軌道半径' }).on('change', () => buildRings());
@@ -632,12 +755,12 @@ async function ensureCount(target: number) {
   loading = true;
   try {
     while (items.length < target && hasMore) {
-      const page = await listEntries(activeCategory, currentSearch, offset, Math.min(200, target - items.length), activeEntryStatus, activeFeedId);
+      const page = await listEntries(activeCategory, currentSearch, offset, Math.min(200, target - items.length), activeEntryStatus, activeFeedId, activeSystemId, getPeriod());
       appendPage(page);
       if (!page.items.length) break;
     }
   } catch (error) { notify((error as Error).message); }
-  finally { loading = false; }
+  finally { finishEntryLoad(); }
 }
 
 function appendPage(page: EntryPage) {
@@ -647,21 +770,29 @@ function appendPage(page: EntryPage) {
 }
 
 async function loadEntries(reset = false) {
-  if (loading) return;
+  if (loading) { pendingEntryReset ||= reset; return; }
   loading = true; document.querySelector('#scene-loading')!.textContent = '軌道を組み替えています…';
   try {
     if (reset) { items = []; offset = 0; totalItems = 0; hasMore = true; }
     const target = reset ? settings.count : Math.min(items.length + 100, settings.count + 100);
     do {
-      const page = await listEntries(activeCategory, currentSearch, offset, Math.min(200, Math.max(1, target - items.length)), activeEntryStatus, activeFeedId);
+      const page = await listEntries(activeCategory, currentSearch, offset, Math.min(200, Math.max(1, target - items.length)), activeEntryStatus, activeFeedId, activeSystemId, getPeriod());
       appendPage(page);
       if (!page.items.length || items.length >= target) break;
     } while (hasMore);
-    rebuild(); renderEntriesList(); document.querySelector<HTMLElement>('#scene-loading')!.hidden = items.length > 0;
+    rebuild({ data: true, positions: true, rings: true }); renderEntriesList(); document.querySelector<HTMLElement>('#scene-loading')!.hidden = items.length > 0;
     if (!items.length) { document.querySelector('#scene-loading')!.textContent = '記事がありません。購読先を発掘して追加してください。'; notify('記事がありません。購読先を追加してください。'); }
   } catch (error) {
     document.querySelector<HTMLElement>('#scene-loading')!.hidden = false; document.querySelector<HTMLElement>('#scene-loading')!.textContent = 'Minifluxに接続できません。ComposeとAPIキーを確認してください。'; notify((error as Error).message);
-  } finally { loading = false; }
+  } finally { finishEntryLoad(); }
+}
+
+function finishEntryLoad() {
+  loading = false;
+  if (pendingEntryReset) {
+    pendingEntryReset = false;
+    void loadEntries(true);
+  }
 }
 
 async function loadMore() {
@@ -669,23 +800,43 @@ async function loadMore() {
   lastLoadMore = performance.now(); loading = true;
   try {
     const previousLength = items.length;
-    const page = await listEntries(activeCategory, currentSearch, offset, 100, activeEntryStatus, activeFeedId); appendPage(page);
+    const page = await listEntries(activeCategory, currentSearch, offset, 100, activeEntryStatus, activeFeedId, activeSystemId, getPeriod()); appendPage(page);
     const nextCount = Math.min(500, settings.count + 100);
     if (items.length > nextCount) items = items.slice(-nextCount);
     settings.count = Math.min(nextCount, items.length);
     rebuild({ data: false, positions: true, rings: false, camera: false, tilesFrom: previousLength }); renderEntriesList(); pane.refresh(); notify(`${items.length} / ${totalItems} 件を表示中`);
   } catch (error) { notify((error as Error).message); }
-  finally { loading = false; }
+  finally { finishEntryLoad(); }
 }
 
-async function selectRandom() {
+async function selectRandom(acrossGalaxy = galaxyMap) {
   if (loading) return; loading = true;
   try {
-    const item = await getRandom(activeCategory, currentSearch, activeEntryStatus, activeFeedId);
+    const period = getPeriod();
+    const category = acrossGalaxy ? null : activeCategory;
+    const feed = acrossGalaxy ? null : activeFeedId;
+    const system = acrossGalaxy ? undefined : activeSystemId;
+    let item: FeedItem | undefined;
+    if (system || period) {
+      const first = await listEntries(category, currentSearch, 0, 1, activeEntryStatus, feed, system, period);
+      if (first.total) {
+        const index = Math.floor(Math.random() * first.total);
+        item = index ? (await listEntries(category, currentSearch, index, 1, activeEntryStatus, feed, system, period)).items[0] : first.items[0];
+      }
+    } else {
+      item = await getRandom(category, currentSearch, activeEntryStatus, feed);
+    }
+    if (!item) { notify('この条件の記事はありません'); return; }
+    if (acrossGalaxy) {
+      currentSystem = classicSystem;
+      activeSystemId = undefined;
+      activeCategory = null;
+      if (galaxyMap) showGalaxy(false);
+    }
     items = [toOrbiter(item, 0), ...items.filter((candidate) => candidate.id !== item.id)];
     focusIndex = -1; rebuild(); renderEntriesList(); notify('蓄積記事全体からランダムに選びました');
   } catch (error) { notify((error as Error).message); }
-  finally { loading = false; }
+  finally { finishEntryLoad(); }
 }
 
 function drawChannels() {
@@ -758,6 +909,7 @@ async function refreshFeedFilter() {
     select.append(new Option(`${feed.title}${feed.disabled ? '（停止中）' : ''}`, String(feed.id), false, feed.id === activeFeedId));
   }
   select.value = activeFeedId === null ? '' : String(activeFeedId);
+  return feeds;
 }
 
 function setupDiscovery() {
@@ -920,6 +1072,7 @@ settings.renderScale = Number.isFinite(settings.renderScale) ? Math.max(.35, Mat
 const requestedCount = Number(new URLSearchParams(location.search).get('count'));
 if (Number.isFinite(requestedCount) && requestedCount >= 20 && requestedCount <= 500) settings.count = requestedCount;
 applyBackground(); updateCamera(); resetAtlas([]); createMesh(); buildRings(); resize(); wakeRenderer(); window.addEventListener('resize', () => { resize(); wakeRenderer(); });
+new ResizeObserver(() => { resize(); wakeRenderer(); }).observe(focusCard);
 window.addEventListener('resize', layoutDetailWindows);
 document.querySelector<HTMLSelectElement>('#entry-status')!.value = activeEntryStatus;
 document.querySelector<HTMLSelectElement>('#feed-filter')!.value = activeFeedId === null ? '' : String(activeFeedId);
@@ -936,27 +1089,411 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('blur', () => { lastRenderTime = 0; if (rafId) cancelAnimationFrame(rafId); rafId = 0; });
 window.addEventListener('focus', () => { lastRenderTime = 0; wakeRenderer(); });
+function showGalaxy(open = !galaxyMap) {
+  if (viewMode === 'list') setViewMode('orbit');
+  approaching = undefined;
+  const wasOpen = galaxyMap;
+  galaxyMap = open;
+  host.closest('main')!.classList.toggle('galaxy-map', galaxyMap);
+  if (galaxyMap) {
+    tileRequestId++;
+    for (const controller of thumbnailControllers) controller.abort();
+    for (const entry of thumbnailImages.values()) {
+      entry.evicted = true;
+      disposeThumbnailEntry(entry);
+    }
+    thumbnailImages.clear();
+    atlas.dispose();
+    if (mesh) {
+      scene.remove(mesh);
+      mesh.geometry.dispose();
+      disposeMaterial(mesh.material);
+      mesh.dispose();
+    }
+    const systems = galaxyLayout.systems;
+    const minX = Math.min(...systems.map(({ x }) => x));
+    const maxX = Math.max(...systems.map(({ x }) => x));
+    const minY = Math.min(...systems.map(({ y }) => y));
+    const maxY = Math.max(...systems.map(({ y }) => y));
+    const aspect = host.clientWidth / Math.max(1, host.clientHeight);
+    Object.assign(galaxy.target, { x: (minX + maxX) / 2, y: (minY + maxY) / 2,
+      distance: THREE.MathUtils.clamp(Math.max((maxX - minX + 12) / aspect, maxY - minY + 12) * 1.6, 46, 12000) });
+    galaxyDestination.value = '';
+  }
+  if (wasOpen && !galaxyMap) {
+    createMesh();
+    resetAtlas(items);
+  }
+  galaxyDestination.hidden = !galaxyMap;
+  galaxyManage.hidden = !galaxyMap;
+  galaxyLocation.textContent = galaxyMap ? '銀河全体' : '従来の惑星系';
+  galaxyToggle.textContent = galaxyMap ? '従来の惑星系' : '銀河全体';
+  updateMinimap();
+  resize();
+  wakeRenderer();
+}
+
+function enterSystem(system: PlanetarySystem, record = true, observation?: Observation) {
+  currentSystem = system;
+  orbitPan.fromArray(observation?.pan ?? [0, 0, 0]);
+  orbitPanTarget.copy(orbitPan);
+  showGalaxy(false);
+  if (system.id !== 'classic' && !observation && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    cameraDistance = Math.max(cameraDistance, settings.cameraDistance * 1.4);
+    placeCamera();
+    renderer.domElement.animate([{ opacity: .45 }, { opacity: 1 }], { duration: 150, easing: 'ease-out' });
+  }
+  galaxyLocation.textContent = system.name;
+  const useCategory = galaxyLayout.revision === 0 && system.categoryId !== undefined;
+  activeCategory = observation?.category ?? (useCategory ? system.categoryId! : null);
+  activeSystemId = system.id === 'classic' || useCategory ? undefined : system.id;
+  if (observation || system.id !== 'classic') activeFeedId = observation?.feedId ?? null;
+  document.querySelector<HTMLSelectElement>('#feed-filter')!.value = activeFeedId === null ? '' : String(activeFeedId);
+  drawChannels();
+  void loadEntries(true);
+  if (record) recordLocation();
+}
+
+function approachSystem(system: PlanetarySystem) {
+  approaching = system;
+  Object.assign(galaxy.target, { x: system.x, y: system.y, distance: 5 });
+  wakeRenderer();
+}
+
+galaxyToggle.addEventListener('click', () => {
+  if (galaxyMap) enterSystem(classicSystem);
+  else { showGalaxy(); recordLocation(); }
+});
+galaxyDestination.addEventListener('change', () => {
+  const system = galaxyLayout.systems.find((entry) => entry.id === galaxyDestination.value);
+  if (system) approachSystem(system);
+});
+function drawGalaxy() {
+  const previousValue = galaxyDestination.value;
+  galaxy.setSystems(galaxyLayout.systems, metrics, showRoutes);
+  const groups = new Map<string, HTMLOptGroupElement>();
+  galaxyDestination.replaceChildren(new Option('惑星系を選択', ''));
+  for (const system of galaxyLayout.systems) {
+    const option = new Option(system.name, system.id);
+    if (!system.constellation) { galaxyDestination.append(option); continue; }
+    let group = groups.get(system.constellation);
+    if (!group) {
+      group = document.createElement('optgroup');
+      group.label = system.constellation;
+      groups.set(system.constellation, group);
+      galaxyDestination.append(group);
+    }
+    group.append(option);
+  }
+  galaxyDestination.value = previousValue;
+  updateMinimap();
+  wakeRenderer();
+}
+
+const routesToggle = document.querySelector<HTMLButtonElement>('#galaxy-routes')!;
+routesToggle.setAttribute('aria-pressed', String(showRoutes));
+routesToggle.addEventListener('click', () => {
+  showRoutes = !showRoutes;
+  localStorage.setItem('bfeed-galaxy-routes', showRoutes ? 'on' : 'off');
+  drawGalaxy();
+});
+
+async function refreshGalaxyCounters() {
+  try {
+    galaxyCounters = await api<typeof galaxyCounters>('/galaxy/counters');
+    for (const system of galaxyLayout.systems) {
+      const allFeeds = Object.keys(galaxyCounters.unreads).concat(Object.keys(galaxyCounters.reads));
+      const feeds = system.id === 'classic' ? allFeeds : system.id === 'unclassified'
+        ? allFeeds.filter((id) => !galaxyLayout.systems.some((other) => other.feedIds.includes(Number(id))))
+        : system.feedIds.map(String);
+      const unique = [...new Set(feeds)];
+      const unread = unique.reduce((sum, id) => sum + (galaxyCounters.unreads[id] ?? 0), 0);
+      const read = unique.reduce((sum, id) => sum + (galaxyCounters.reads[id] ?? 0), 0);
+      const total = unread + read;
+      const previous = metrics.get(system.id);
+      metrics.set(system.id, { total, unread, fresh: previous ? Math.max(0, total - previous.total) : 0 });
+    }
+    if (galaxyMap) drawGalaxy();
+  } catch { /* retain the previous counts when Miniflux is unavailable */ }
+}
+
+async function refreshVisibleEntries() {
+  if (galaxyMap || loading || currentSearch || getPeriod() || !items.length) return;
+  const previousItems = items;
+  const system = currentSystem;
+  try {
+    const page = await listEntries(activeCategory, '', 0, Math.min(50, settings.count), activeEntryStatus, activeFeedId, activeSystemId);
+    if (items !== previousItems || system !== currentSystem || galaxyMap || loading) return;
+    const ids = new Set(items.map(({ id }) => id));
+    const added = page.items.filter(({ id }) => !ids.has(id));
+    if (!added.length || page.items.every(({ id }) => id !== items[0].id) && page.total <= totalItems) return;
+    const focusedId = items[focusIndex]?.id;
+    const newOrbiters = added.map((item, index) => {
+      const seed = Array.from(item.id).reduce((hash, char) => Math.imul(hash, 31) + char.charCodeAt(0), settings.seed);
+      const random = randomGenerator(seed);
+      return { ...toOrbiter(item, index), phase: random() * Math.PI * 2, orbit: Math.floor(random() * orbitCount()),
+        height: (random() - .5) * .6, drift: 1 + random() * 6, spin: (random() - .5) * .8 };
+    });
+    items = [...newOrbiters, ...items].slice(0, settings.count);
+    totalItems = page.total;
+    offset = Math.min(items.length, totalItems);
+    hasMore = offset < totalItems;
+    setHovered(-1);
+    rebuild({ data: false, tilesFrom: 0 });
+    focusIndex = -1;
+    setFocus(Math.max(0, items.findIndex(({ id }) => id === focusedId)));
+    renderEntriesList();
+    notify(`新着 ${added.length} 件`);
+  } catch { /* background updates retry on the next interval */ }
+}
+
+const driftButton = document.querySelector<HTMLButtonElement>('#galaxy-drift')!;
+let driftTimer = 0;
+let driftIndex = 0;
+function stopDrift() {
+  if (!driftTimer) return;
+  window.clearInterval(driftTimer);
+  driftTimer = 0;
+  driftButton.setAttribute('aria-pressed', 'false');
+  driftButton.textContent = '漂流';
+}
+function drift() {
+  if (document.hidden || !document.hasFocus()) { stopDrift(); return; }
+  if (galaxyMap) {
+    const systems = galaxyLayout.systems;
+    const system = systems[driftIndex++ % systems.length];
+    Object.assign(galaxy.target, { x: system.x, y: system.y, distance: 36 });
+  } else {
+    dragAngle += .28;
+    setFocus(driftIndex++ % Math.max(1, items.length));
+  }
+  wakeRenderer();
+}
+driftButton.addEventListener('click', () => {
+  if (driftTimer) { stopDrift(); return; }
+  driftTimer = window.setInterval(drift, 3600);
+  driftButton.setAttribute('aria-pressed', 'true');
+  driftButton.textContent = '漂流を停止';
+  drift();
+});
+for (const type of ['pointerdown', 'wheel', 'keydown']) {
+  document.addEventListener(type, (event) => {
+    if (event.target !== driftButton) stopDrift();
+  }, { capture: true, passive: true });
+}
+window.addEventListener('blur', stopDrift);
+
+function updateMinimap() {
+  minimap.hidden = !showMinimap || !galaxyMap;
+  if (minimap.hidden) return;
+  const systems = galaxyLayout.systems;
+  const minX = Math.min(...systems.map(({ x }) => x));
+  const minY = Math.min(...systems.map(({ y }) => y));
+  const width = Math.max(1, Math.max(...systems.map(({ x }) => x)) - minX);
+  const height = Math.max(1, Math.max(...systems.map(({ y }) => y)) - minY);
+  minimap.replaceChildren(...systems.map((system) => {
+    const marker = document.createElement('button');
+    marker.type = 'button';
+    const count = metrics.get(system.id);
+    marker.title = count ? `${system.name} · 未読 ${count.unread} / 全 ${count.total}` : system.name;
+    marker.setAttribute('aria-label', system.name + 'へ移動');
+    marker.setAttribute('aria-current', String(system.id === currentSystem.id));
+    marker.style.left = `${8 + (system.x - minX) / width * 84}%`;
+    marker.style.top = `${92 - (system.y - minY) / height * 84}%`;
+    marker.style.backgroundColor = system.color;
+    marker.addEventListener('click', () => approachSystem(system));
+    return marker;
+  }));
+}
+
+const minimapToggle = document.querySelector<HTMLButtonElement>('#galaxy-map-toggle')!;
+minimapToggle.setAttribute('aria-pressed', String(showMinimap));
+minimapToggle.addEventListener('click', () => {
+  showMinimap = !showMinimap;
+  localStorage.setItem('bfeed-galaxy-minimap', showMinimap ? 'on' : 'off');
+  minimapToggle.setAttribute('aria-pressed', String(showMinimap));
+  updateMinimap();
+});
+
+function snapshot(): Observation {
+  return { systemId: galaxyMap ? null : currentSystem.id, map: { ...galaxy.target },
+    zoom: settings.cameraDistance, angle: dragAngle, pan: orbitPanTarget.toArray(), search: currentSearch, status: activeEntryStatus,
+    period: timeFilter.value, year: yearFilter.value, media: activeMediaKind, feedId: activeFeedId, category: activeCategory };
+}
+
+function updateHistoryButtons() {
+  back.disabled = historyIndex <= 0;
+  forward.disabled = historyIndex >= history.length - 1;
+}
+
+function recordLocation() {
+  const observation = snapshot();
+  history.splice(historyIndex + 1, history.length, observation);
+  if (history.length > 100) history.shift();
+  historyIndex = history.length - 1;
+  localStorage.setItem('bfeed-galaxy-location', JSON.stringify(observation));
+  updateHistoryButtons();
+}
+
+function rememberLocation() {
+  localStorage.setItem('bfeed-galaxy-location', JSON.stringify(snapshot()));
+}
+
+function restoreLocation(observation: Observation) {
+  settings.cameraDistance = observation.zoom;
+  dragAngle = observation.angle;
+  currentSearch = observation.search;
+  activeEntryStatus = observation.status;
+  timeFilter.value = observation.period ?? '';
+  yearFilter.value = observation.year ?? '';
+  yearFilter.hidden = timeFilter.value !== 'year';
+  activeMediaKind = observation.media ?? activeMediaKind;
+  document.querySelector<HTMLSelectElement>('#media-filter')!.value = activeMediaKind;
+  document.querySelector<HTMLInputElement>('#search')!.value = currentSearch;
+  document.querySelector<HTMLSelectElement>('#entry-status')!.value = activeEntryStatus;
+  updateCamera();
+  pane.refresh();
+  if (observation.systemId === null) showGalaxy(true);
+  else {
+    enterSystem(galaxyLayout.systems.find((system) => system.id === observation.systemId) ?? classicSystem, false, observation);
+  }
+  Object.assign(galaxy.target, observation.map);
+  localStorage.setItem('bfeed-galaxy-location', JSON.stringify(observation));
+}
+
+for (const [button, direction] of [[back, -1], [forward, 1]] as const) {
+  button.addEventListener('click', () => {
+    history[historyIndex] = snapshot();
+    historyIndex += direction;
+    restoreLocation(history[historyIndex]);
+    updateHistoryButtons();
+  });
+}
+
+let points: Observation[] = [];
+try { points = JSON.parse(localStorage.getItem('bfeed-galaxy-points') ?? '[]'); } catch { /* use an empty list */ }
+function drawPoints() {
+  pointList.replaceChildren(new Option('観測地点', ''), ...points.map((point, index) => new Option(
+    `${index + 1} · ${galaxyLayout.systems.find(({ id }) => id === point.systemId)?.name ?? '銀河全体'}`, String(index),
+  )));
+}
+document.querySelector('#galaxy-save-point')!.addEventListener('click', () => {
+  points.push(snapshot());
+  localStorage.setItem('bfeed-galaxy-points', JSON.stringify(points));
+  drawPoints();
+  notify('観測地点を保存しました');
+});
+pointList.addEventListener('change', () => {
+  if (pointList.value === '') return;
+  restoreLocation(points[Number(pointList.value)]);
+  recordLocation();
+});
+
+async function saveGalaxyLayout(systems: PlanetarySystem[]) {
+  galaxyLayout = await api<GalaxyLayout>('/galaxy', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ revision: galaxyLayout.revision, systems }),
+  });
+  drawGalaxy();
+}
+setupGalaxyEditor(() => galaxyLayout.systems, listFeeds, saveGalaxyLayout, galaxyManage);
+document.querySelector<HTMLButtonElement>('#galaxy-import-categories')!.addEventListener('click', async (event) => {
+  const button = event.currentTarget as HTMLButtonElement;
+  const status = document.querySelector('#galaxy-editor-status')!;
+  button.disabled = true;
+  try {
+    const candidates = systemsFromCategories(await listFeeds());
+    const systems = [...galaxyLayout.systems, ...candidates.filter((candidate) =>
+      !galaxyLayout.systems.some((system) => system.id === candidate.id || system.categoryId === candidate.categoryId))];
+    if (systems.length === galaxyLayout.systems.length) {
+      status.textContent = '追加するカテゴリはありません。';
+      return;
+    }
+    await saveGalaxyLayout(systems);
+    document.querySelector<HTMLDialogElement>('#galaxy-editor')!.close();
+    notify('Minifluxのカテゴリから惑星系を追加しました');
+  } catch (error) { status.textContent = (error as Error).message; }
+  finally { button.disabled = false; }
+});
+
+function systemsFromCategories(feeds: FeedSubscription[]) {
+  return channels.map((channel) => {
+    const angle = channel.id * 2.399963;
+    const radius = Math.min(990, 9 * Math.sqrt(channel.id));
+    return { id: String(channel.id), categoryId: channel.id, name: channel.title,
+      x: Math.cos(angle) * radius, y: Math.sin(angle) * radius, color: colors[channel.id % colors.length],
+      feedIds: feeds.filter((feed) => feed.category?.id === channel.id).map((feed) => feed.id), orbitCount: 5 };
+  });
+}
 renderer.domElement.addEventListener('pointerdown', (event) => { dragging = true; dragMoved = false; pointerX = event.clientX; pointerTime = performance.now(); dragVelocity = 0; renderer.domElement.setPointerCapture(event.pointerId); renderer.domElement.style.cursor = 'grabbing'; });
 let pointerDownX = 0;
 renderer.domElement.addEventListener('pointerdown', (event) => { pointerDownX = event.clientX; }, { capture: true });
 renderer.domElement.addEventListener('pointermove', (event) => {
+  if (galaxyMap) {
+    if (dragging) {
+      if (Math.abs(event.clientX - pointerDownX) > 5 || Math.abs(event.movementY) > 5) dragMoved = true;
+      if (dragMoved) {
+        approaching = undefined;
+        galaxy.pan(event.clientX - pointerX, event.movementY, canvasBounds.height);
+        pointerX = event.clientX;
+        wakeRenderer();
+      }
+    }
+    return;
+  }
   if (dragging) { const now = performance.now(); const dx = event.clientX - pointerX; const elapsed = Math.max(1, now - pointerTime); if (Math.abs(event.clientX - pointerDownX) > 5) dragMoved = true; pointerX = event.clientX; pointerTime = now; dragAngle += dx * .006; dragVelocity = dx * .006 / (elapsed / 1000); wakeRenderer(); return; }
   targetX = (event.clientX / innerWidth - .5) * 2; hoverX = event.clientX; hoverY = event.clientY; pointerOverScene = true; pendingHover = true; wakeRenderer();
 });
 renderer.domElement.addEventListener('pointerleave', () => { pointerOverScene = false; pendingHover = false; setHovered(-1); renderer.domElement.style.cursor = 'grab'; });
-renderer.domElement.addEventListener('pointerup', () => { dragging = false; renderer.domElement.style.cursor = hovered >= 0 ? 'pointer' : 'grab'; });
+renderer.domElement.addEventListener('pointerup', () => { dragging = false; if (dragMoved) rememberLocation(); renderer.domElement.style.cursor = hovered >= 0 ? 'pointer' : 'grab'; });
 renderer.domElement.addEventListener('pointercancel', () => { dragging = false; });
-renderer.domElement.addEventListener('click', (event) => { if (dragMoved) { dragMoved = false; return; } const index = hitTest(event.clientX, event.clientY); if (index >= 0) openMedia(index); });
+renderer.domElement.addEventListener('click', (event) => {
+  if (dragMoved) { dragMoved = false; return; }
+  if (galaxyMap) {
+    const system = galaxy.pick(event.clientX, event.clientY, canvasBounds);
+    if (system) approachSystem(system);
+    return;
+  }
+  const index = hitTest(event.clientX, event.clientY); if (index >= 0) openMedia(index);
+});
 renderer.domElement.addEventListener('wheel', (event) => {
   event.preventDefault();
   const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? innerHeight : 1;
   const delta = Math.max(-480, Math.min(480, event.deltaY * unit));
+  if (galaxyMap) {
+    approaching = undefined;
+    galaxy.zoom(event.clientX, event.clientY, Math.exp(delta * .0015), canvasBounds);
+    if (galaxy.target.distance < 10) {
+      const system = galaxy.nearest(galaxy.target.x, galaxy.target.y, 5);
+      if (system) approachSystem(system);
+    }
+    rememberLocation();
+    wakeRenderer();
+    return;
+  }
+  if (currentSystem.id !== 'classic' && delta > 0 && settings.cameraDistance >= 38) {
+    const previous = currentSystem;
+    showGalaxy(true);
+    galaxy.camera.position.set(previous.x, previous.y, 8);
+    galaxy.camera.updateMatrixWorld();
+    recordLocation();
+    return;
+  }
   const nextDistance = Math.max(6, Math.min(80, settings.cameraDistance * Math.exp(delta * .0015)));
   if (nextDistance === settings.cameraDistance) return;
+  if (currentSystem.id !== 'classic') {
+    const halfHeight = (settings.cameraDistance - nextDistance) * cameraFit * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const x = (event.clientX - canvasBounds.left) / canvasBounds.width * 2 - 1;
+    const y = 1 - (event.clientY - canvasBounds.top) / canvasBounds.height * 2;
+    orbitPanTarget.addScaledVector(wheelBasis.setFromMatrixColumn(camera.matrixWorld, 0), x * halfHeight * camera.aspect);
+    orbitPanTarget.addScaledVector(wheelBasis.setFromMatrixColumn(camera.matrixWorld, 1), y * halfHeight);
+    orbitPanTarget.clampLength(0, Math.max(12, settings.radius + orbitCount() * settings.spread));
+  }
   settings.cameraDistance = nextDistance;
   pane.refresh();
   if (zoomSaveTimer) window.clearTimeout(zoomSaveTimer);
-  zoomSaveTimer = window.setTimeout(() => { localStorage.setItem('bfeed-playground-settings', JSON.stringify(settings)); zoomSaveTimer = 0; }, 250);
+  zoomSaveTimer = window.setTimeout(() => { localStorage.setItem('bfeed-playground-settings', JSON.stringify(settings)); rememberLocation(); zoomSaveTimer = 0; }, 250);
   wakeRenderer();
 }, { passive: false });
 document.querySelector('#shuffle')!.addEventListener('click', () => { settings.seed = Math.floor(Math.random() * 100000); dragAngle = 0; rebuild(); notify('軌道を組み替えました'); });
@@ -1004,8 +1541,40 @@ if (import.meta.env.DEV || demoMode || perfMode) window.__BFEED__ = {
 };
 
 async function init() {
-  try { await refreshChannels(); await refreshFeedFilter(); const result = await api<{ connected: boolean; username: string }>('/status'); if (!demoMode) document.querySelector('#connection-status')!.textContent = `MINIFLUX · ${result.username}`; await loadEntries(true); }
+  let feeds: FeedSubscription[] = [];
+  let lastLocation: Observation | null = null;
+  try { lastLocation = JSON.parse(localStorage.getItem('bfeed-galaxy-location') ?? 'null'); } catch { /* use the initial orbit */ }
+  try {
+    await refreshChannels();
+    feeds = await refreshFeedFilter();
+    const result = await api<{ connected: boolean; username: string }>('/status');
+    if (!demoMode) document.querySelector('#connection-status')!.textContent = `MINIFLUX · ${result.username}`;
+    if (!lastLocation || viewMode === 'list') await loadEntries(true);
+  }
   catch (error) { document.querySelector('#connection-status')!.textContent = 'MINIFLUX · OFFLINE'; document.querySelector<HTMLElement>('#scene-loading')!.hidden = false; document.querySelector<HTMLElement>('#scene-loading')!.textContent = 'Minifluxに接続できません。Docker ComposeとAPIキーを確認してください。'; notify((error as Error).message); }
+  try {
+    const savedGalaxy = await api<GalaxyLayout>('/galaxy');
+    if (savedGalaxy.revision > 0) {
+      galaxyLayout = { ...savedGalaxy, systems: [classicSystem, unclassifiedSystem, ...savedGalaxy.systems.filter(({ id }) => id !== 'classic' && id !== 'unclassified')] };
+    } else {
+      galaxyLayout.systems = [classicSystem, unclassifiedSystem, ...systemsFromCategories(feeds)];
+    }
+    drawGalaxy();
+  } catch {
+    drawGalaxy();
+  }
+  drawPoints();
+  if (lastLocation && viewMode === 'orbit') {
+    try { restoreLocation(lastLocation); } catch { await loadEntries(true); }
+  }
+  recordLocation();
+  galaxyToggle.disabled = false;
+  void refreshGalaxyCounters();
+  if (!demoMode) window.setInterval(() => {
+    if (document.hidden || !document.hasFocus()) return;
+    void refreshGalaxyCounters();
+    void refreshVisibleEntries();
+  }, 60000);
 }
 
 void init();

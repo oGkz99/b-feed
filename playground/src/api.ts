@@ -38,8 +38,11 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-export function listEntries(categoryId: number | null, search: string, offset: number, limit: number, status: EntryStatus = 'all', feedId: number | null = null) {
+export function listEntries(categoryId: number | null, search: string, offset: number, limit: number, status: EntryStatus = 'all', feedId: number | null = null, systemId?: string, period?: { after?: number; before?: number }) {
   const params = new URLSearchParams({ offset: String(offset), limit: String(limit), status });
+  if (systemId) params.set('system_id', systemId);
+  if (period?.after) params.set('published_after', String(period.after));
+  if (period?.before) params.set('published_before', String(period.before));
   if (categoryId !== null) params.set('category_id', String(categoryId));
   if (feedId !== null) params.set('feed_id', String(feedId));
   if (search) params.set('search', search);

@@ -22,6 +22,7 @@ async function stubApi(page: Page) {
   let lastFeed = '';
   let randomFeed = '';
   let lastSearch = '';
+  let latest: ReturnType<typeof makeEntry> | undefined;
   let subscriptions: FeedSubscription[] = [
     { id: 1, title: 'Example Feed', feedUrl: 'https://example.org/feed.xml', siteUrl: 'https://example.org/', disabled: false, category: null },
     { id: 2, title: 'Other Feed', feedUrl: 'https://other.example.org/feed.xml', siteUrl: 'https://other.example.org/', disabled: false, category: null },
@@ -33,7 +34,9 @@ async function stubApi(page: Page) {
     if (path === '/api/entries' && request.method() === 'GET') {
       lastCategory = url.searchParams.get('category_id') || ''; lastFeed = url.searchParams.get('feed_id') || ''; lastSearch = url.searchParams.get('search') || '';
       const offset = Number(url.searchParams.get('offset') || 0); const limit = Number(url.searchParams.get('limit') || 80);
-      const rows = Array.from({ length: 600 }, (_, index) => makeEntry(index)); const selected = rows.slice(offset, offset + limit);
+      const rows = Array.from({ length: 600 }, (_, index) => makeEntry(index));
+      if (latest) rows.unshift(latest);
+      const selected = rows.slice(offset, offset + limit);
       return route.fulfill({ json: { items: selected, total: rows.length, offset, limit, hasMore: offset + selected.length < rows.length } });
     }
     if (path === '/api/random') { randomFeed = url.searchParams.get('feed_id') || ''; return route.fulfill({ json: makeEntry(536) }); }
@@ -70,8 +73,28 @@ async function stubApi(page: Page) {
     if (path === '/api/entries/540/thumbnail') return route.fulfill({ status: 404 });
     return route.fulfill({ status: 404, json: { detail: 'not mocked' } });
   });
-  return { category: () => lastCategory, feed: () => lastFeed, randomFeed: () => randomFeed, search: () => lastSearch };
+  return { category: () => lastCategory, feed: () => lastFeed, randomFeed: () => randomFeed,
+    search: () => lastSearch, publish: () => { latest = makeEntry(600); } };
 }
+
+test('Minifluxの新着を追加しても、カメラと開いた窓を保持する', async ({ page }) => {
+  const api = await stubApi(page);
+  await page.clock.install();
+  await page.goto('/');
+  await expect(page.locator('#object-count')).toContainText('100 / 600');
+  await page.evaluate(() => window.__BFEED__!.openMedia(3));
+  await expect(page.locator('.player[data-entry-id="4"]')).toBeVisible();
+  const before = await page.evaluate(() => window.__BFEED__!.getOrbitState().cameraZ);
+  api.publish();
+  await page.clock.fastForward(61000);
+  await expect(page.locator('#object-count')).toContainText('100 / 601');
+  await expect(page.locator('.player[data-entry-id="4"]')).toBeVisible();
+  expect(await page.evaluate(() => ({
+    first: window.__BFEED__!.getItems()[0].id,
+    selected: window.__BFEED__!.getSelectedIds(),
+    camera: window.__BFEED__!.getOrbitState().cameraZ,
+  }))).toEqual({ first: '601', selected: ['4'], camera: before });
+});
 
 test('100件と500件を3D描画し、起動時間とFPSを記録する', async ({ page }) => {
   await stubApi(page);
@@ -219,6 +242,7 @@ test('非表示時は描画フレームが止まり、表示復帰後に再開�
 
 test('狭い画面の設定パネルがトップバー下にあり、内部スクロールで全項目へ届く', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 520 }); await stubApi(page); await page.goto('/');
+  await page.getByRole('button', { name: 'ORBIT CONTROLS' }).click();
   const bounds = await page.evaluate(() => ({ header: document.querySelector('.masthead')!.getBoundingClientRect(), panel: document.querySelector('#controls')!.getBoundingClientRect(), scroll: document.querySelector('#controls .tp-rotv')! }));
   expect(bounds.panel.top).toBeGreaterThanOrEqual(bounds.header.bottom);
   const scrollState = await page.evaluate(() => { const panel = document.querySelector<HTMLElement>('#controls .tp-rotv')!; const result = { max: panel.scrollHeight - panel.clientHeight }; panel.scrollTop = panel.scrollHeight; return result; });

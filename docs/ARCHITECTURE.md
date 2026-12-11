@@ -69,3 +69,7 @@ MinifluxとB-feedはnamed volumeで永続化し、B-feed thumbnail cacheは別vo
 MinifluxがRSS本文を外部サイトから取得し、B-feedのthumbnail fetcherも記事・画像の公開HTTP(S) URLを取得する。thumbnail fetcherはloopback/private/non-global IP、リダイレクト、非画像MIME、3MB超を拒否し、環境変数proxyを使わない。Miniflux側のprivate IP取得制限も有効な既定値のまま保つ。記事本文HTMLをブラウザーに返さず、埋め込みはYouTubeのprivacy-enhanced domainまたは明示した音声・動画URLに限定する。ただし外部コンテンツを開く判断は利用者に委ねられる。
 
 音声・動画をブラウザーで直接再生するときもHTTP(S)とし、資格情報付きURL、localhost、private literal IP、local/internal hostnameを拒否する。テスト用の`window.__BFEED__`ハーネスは開発時と合成デモでだけ有効にする。本番RSSを扱う画面には内部データを返すデバッグAPIを公開しない。
+
+## 銀河の配置と描画
+
+惑星系の位置、軌道数、星座、購読先への参照はB-feed側のSQLiteに保存する。FastAPIの配置更新はリビジョンで競合を検知する。RSS本体、既読、お気に入りはMinifluxのPostgreSQLで管理する。銀河表示は同じWebGLレンダラーで単純なマーカーと航路を描き、接近先の作品詳細だけ既存のInstancedMeshとアトラスに載せる。公開デモの配置と観測地点はブラウザ内に保存する。

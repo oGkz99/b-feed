@@ -1,10 +1,12 @@
 import json
+import heapq
 import os
 import re
 import secrets
 from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
 from html import unescape
+from itertools import islice
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -14,6 +16,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from b_feed.discord import matching_messages
+from b_feed.galaxy import register_galaxy_routes
 from b_feed.miniflux_api import MinifluxClient
 from b_feed.thumbnails import ThumbnailCache
 from b_feed.urls import normalized_url
@@ -136,6 +139,35 @@ def _analyze_discord(payload):
     }
 
 
+def _group_entries(client, feed_ids, params, offset, limit):
+    page_size = min(max(limit, 20), 100)
+
+    def page(feed_id, start):
+        return client.request("GET", "entries", params={
+            **params, "feed_id": feed_id, "offset": start, "limit": page_size,
+        })
+
+    def stream(feed_id, first):
+        result = first
+        start = 0
+        while rows := result.get("entries", []):
+            yield from rows
+            start += len(rows)
+            if start >= result.get("total", start):
+                break
+            result = page(feed_id, start)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        first_pages = list(pool.map(lambda feed_id: page(feed_id, 0), feed_ids))
+    total = sum(result.get("total", 0) for result in first_pages)
+    ordered = heapq.merge(
+        *(stream(feed_id, first) for feed_id, first in zip(feed_ids, first_pages)),
+        key=lambda entry: entry["published_at"], reverse=True,
+    )
+    items = [_map_entry(entry) for entry in islice(ordered, offset, offset + limit)]
+    return {"items": items, "total": total, "offset": offset, "limit": limit, "hasMore": offset + len(items) < total}
+
+
 def create_rss_app(miniflux=None, data_root=None, static_dir=PLAYGROUND_DIST):
     base_url = os.environ.get("MINIFLUX_URL", "http://127.0.0.1:8081")
     api_token = os.environ.get("MINIFLUX_API_TOKEN", "")
@@ -145,6 +177,7 @@ def create_rss_app(miniflux=None, data_root=None, static_dir=PLAYGROUND_DIST):
     app = FastAPI(title="B-feed local API", docs_url=None, redoc_url=None, openapi_url=None)
     allowed_hosts = [host.strip() for host in os.environ.get("BFEED_ALLOWED_HOSTS", "127.0.0.1,localhost,testserver").split(",") if host.strip()]
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
+    get_galaxy = register_galaxy_routes(app, data_root / "galaxy.sqlite3")
 
     @app.get("/api/status")
     def status():
@@ -161,6 +194,11 @@ def create_rss_app(miniflux=None, data_root=None, static_dir=PLAYGROUND_DIST):
     @app.get("/api/feeds")
     def feeds():
         return [_public_feed(feed) for feed in (client.request("GET", "feeds") or [])]
+
+    @app.get("/api/galaxy/counters")
+    def galaxy_counters():
+        counters = client.request("GET", "feeds/counters") or {}
+        return {key: counters.get(key, {}) for key in ("reads", "unreads")}
 
     @app.post("/api/feeds")
     def add_feed(payload: dict):
@@ -221,7 +259,7 @@ def create_rss_app(miniflux=None, data_root=None, static_dir=PLAYGROUND_DIST):
         return _public_feed(updated)
 
     @app.get("/api/entries")
-    def entries(category_id: int | None = None, feed_id: int | None = None, search: str = "", offset: int = 0, limit: int = 80, status: str = "all"):
+    def entries(category_id: int | None = None, feed_id: int | None = None, search: str = "", offset: int = 0, limit: int = 80, status: str = "all", system_id: str | None = None, published_after: int | None = None, published_before: int | None = None):
         if offset < 0 or len(search) > 200 or (feed_id is not None and feed_id < 1):
             raise HTTPException(400, "検索条件またはページ位置を確認してください")
         if status not in {"all", "unread", "read", "starred"}:
@@ -237,6 +275,27 @@ def create_rss_app(miniflux=None, data_root=None, static_dir=PLAYGROUND_DIST):
             params["feed_id"] = feed_id
         if search.strip():
             params["search"] = search.strip()
+        if published_after is not None:
+            params["published_after"] = published_after
+        if published_before is not None:
+            params["published_before"] = published_before
+        if system_id:
+            layout = get_galaxy()
+            systems = layout.systems
+            if system_id == "unclassified":
+                assigned = {member for system in systems for member in system.feedIds}
+                member_ids = [feed["id"] for feed in client.request("GET", "feeds") or []
+                              if feed["id"] not in assigned and (layout.revision or not feed.get("category"))]
+            else:
+                system = next((system for system in systems if system.id == system_id), None)
+                if system is None:
+                    raise HTTPException(404, "惑星系が見つかりません")
+                member_ids = list(dict.fromkeys(system.feedIds))
+            if feed_id is not None:
+                member_ids = [member for member in member_ids if member == feed_id]
+            if len(member_ids) != 1:
+                return _group_entries(client, member_ids, params, offset, limit)
+            params["feed_id"] = member_ids[0]
         result = client.request("GET", "entries", params=params)
         found = result.get("entries", [])
         return {"items": [_map_entry(entry) for entry in found], "total": result.get("total", len(found)), "offset": offset, "limit": limit, "hasMore": offset + len(found) < result.get("total", len(found))}

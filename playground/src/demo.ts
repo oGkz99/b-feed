@@ -1,4 +1,5 @@
 import type { Channel, EntryPage, FeedItem, FeedSubscription } from './api';
+import type { GalaxyLayout } from './galaxy';
 
 const palette = ['#edff72', '#f7a75b', '#a5d6cb', '#db89ae', '#8aa6ff', '#dfd170', '#c2a5ec', '#75b9e1'];
 const titles = [
@@ -46,17 +47,43 @@ const entries: FeedItem[] = Array.from({ length: 64 }, (_, index) => {
 
 const feeds: FeedSubscription[] = [{ id: 1, title: 'B-feed Demo Archive', feedUrl: 'demo://synthetic', siteUrl: '#demo', disabled: false, category: null }];
 
+const galaxyStorageKey = 'bfeed-demo-galaxy';
+function loadDemoGalaxy(): GalaxyLayout {
+  return JSON.parse(localStorage.getItem(galaxyStorageKey) ?? '{"revision":0,"systems":[]}');
+}
+
 export async function demoRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const method = init?.method?.toUpperCase() || 'GET'; const [pathname, query = ''] = path.split('?'); const params = new URLSearchParams(query);
+  if (pathname === '/galaxy') {
+    const saved = loadDemoGalaxy();
+    if (method === 'GET') return saved as T;
+    const layout: GalaxyLayout = JSON.parse(String(init?.body));
+    if (layout.revision !== saved.revision) throw new Error('別の画面で銀河が更新されました。再読み込みしてください');
+    const updated = { ...layout, revision: layout.revision + 1 };
+    localStorage.setItem(galaxyStorageKey, JSON.stringify(updated));
+    return updated as T;
+  }
   if (pathname === '/status') return { connected: true, username: 'PUBLIC DEMO' } as T;
+  if (pathname === '/galaxy/counters') return {
+    reads: { 1: entries.filter((entry) => entry.status === 'read').length },
+    unreads: { 1: entries.filter((entry) => entry.status === 'unread').length },
+  } as T;
   if (pathname === '/channels') return { channels } as T;
   if (pathname === '/feeds') return feeds as T;
   if (pathname === '/entries' && method === 'GET') {
     const categoryId = params.get('category_id'); const search = (params.get('search') || '').toLocaleLowerCase();
     const feedId = params.get('feed_id');
     const status = params.get('status') || 'all';
-    const filtered = entries.filter((entry) => (!categoryId || entry.channelId === Number(categoryId)) && (!feedId || entry.feedId === Number(feedId)) && (!search || `${entry.title} ${entry.summary}`.toLocaleLowerCase().includes(search))
-      && (status === 'all' || status === 'starred' ? status !== 'starred' || entry.starred : entry.status === status));
+    const after = Number(params.get('published_after')) || -Infinity;
+    const before = Number(params.get('published_before')) || Infinity;
+    const systemId = params.get('system_id');
+    const systems = systemId ? loadDemoGalaxy().systems : [];
+    const members = systemId === 'unclassified'
+      ? feeds.filter((feed) => !systems.some((system) => system.feedIds.includes(feed.id))).map((feed) => feed.id)
+      : systems.find((system) => system.id === systemId)?.feedIds ?? [];
+    const filtered = entries.filter((entry) => (!systemId || (entry.feedId !== null && members.includes(entry.feedId))) && (!categoryId || entry.channelId === Number(categoryId)) && (!feedId || entry.feedId === Number(feedId)) && (!search || `${entry.title} ${entry.summary}`.toLocaleLowerCase().includes(search))
+      && (status === 'all' || status === 'starred' ? status !== 'starred' || entry.starred : entry.status === status)
+      && Date.parse(entry.publishedAt) / 1000 >= after && Date.parse(entry.publishedAt) / 1000 < before);
     const offset = Number(params.get('offset') || 0); const limit = Number(params.get('limit') || 80); const items = filtered.slice(offset, offset + limit);
     return { items, total: filtered.length, offset, limit, hasMore: offset + items.length < filtered.length } satisfies EntryPage as T;
   }

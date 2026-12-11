@@ -1,12 +1,50 @@
 import httpx
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 import asyncio
 import httpx as async_httpx
 
 from b_feed.miniflux_api import MinifluxClient
 from b_feed.rss_app import _analyze_discord, _map_entry, create_rss_app
 from b_feed.thumbnails import ThumbnailCache, is_public_http_url
+
+
+def test_galaxy_layout_persists_across_app_instances(tmp_path):
+    layout = {"revision": 0, "systems": [{
+        "id": "art", "name": "美術", "x": 14, "y": -9, "color": "#a0b4ff",
+        "feedIds": [2, 3], "orbitCount": 5, "constellation": "文化",
+    }]}
+    with TestClient(create_rss_app(data_root=tmp_path)) as first:
+        assert first.get("/api/galaxy").json()["revision"] == 0
+        saved = first.put("/api/galaxy", json=layout)
+        assert saved.status_code == 200
+        assert first.put("/api/galaxy", json=layout).status_code == 409
+    with TestClient(create_rss_app(data_root=tmp_path)) as restarted:
+        assert restarted.get("/api/galaxy").json() == saved.json()
+
+
+def test_galaxy_entries_merge_members_without_changing_miniflux(tmp_path):
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        feed_id = int(request.url.params["feed_id"])
+        rows = [make_entry(feed_id * 10 + day) | {
+            "published_at": f"2026-12-{day:02d}T12:00:00Z", "feed_id": feed_id,
+        } for day in [feed_id + 5, feed_id]]
+        return httpx.Response(200, json={"total": len(rows), "entries": rows})
+
+    client = MinifluxClient("http://miniflux.test", "secret", transport=httpx.MockTransport(respond))
+    with TestClient(create_rss_app(miniflux=client, data_root=tmp_path)) as browser:
+        assert browser.put("/api/galaxy", json={"systems": [{
+            "id": "art", "name": "美術", "x": 14, "y": -9, "color": "#a0b4ff", "feedIds": [2, 3],
+        }]}).status_code == 200
+        result = browser.get("/api/entries", params={"system_id": "art", "limit": 2, "offset": 1, "published_after": 1795996800}).json()
+        assert [item["id"] for item in result["items"]] == ["27", "33"]
+        assert result["total"] == 4 and result["hasMore"] is True
+    assert {request.url.params["feed_id"] for request in requests} == {"2", "3"}
+    assert all(request.method == "GET" and request.url.params["published_after"] == "1795996800" for request in requests)
 
 
 def make_entry(entry_id=7, kind="ARTICLE"):

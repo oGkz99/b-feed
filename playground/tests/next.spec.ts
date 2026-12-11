@@ -190,11 +190,106 @@ test('中央のフォーカスカードを約3倍にし、詳細窓は従来サ�
   expect(dragged.x).toBeGreaterThanOrEqual(0); expect(dragged.y).toBeGreaterThanOrEqual(0);
   expect(dragged.x + dragged.width).toBeLessThanOrEqual(1920); expect(dragged.y + dragged.height).toBeLessThanOrEqual(1080);
   await page.locator('.player .close-button').click();
-  await page.setViewportSize({ width: 390, height: 520 });
+  await page.setViewportSize({ width: 390, height: 720 });
   const mobileFocus = await page.locator('#focus-card').boundingBox(); if (!mobileFocus) throw new Error('モバイルのフォーカスカードが見つかりません');
   expect(mobileFocus.width * mobileFocus.height).toBeGreaterThanOrEqual(3 * 142 * 128);
   expect(mobileFocus.x).toBeGreaterThanOrEqual(0); expect(mobileFocus.y).toBeGreaterThanOrEqual(0);
-  expect(mobileFocus.x + mobileFocus.width).toBeLessThanOrEqual(390); expect(mobileFocus.y + mobileFocus.height).toBeLessThanOrEqual(520);
+  expect(mobileFocus.x + mobileFocus.width).toBeLessThanOrEqual(390); expect(mobileFocus.y + mobileFocus.height).toBeLessThanOrEqual(720);
+});
+
+test('中央カードと軌道を分け、リサイズ後も手動ズームを維持する', async ({ page }) => {
+  await page.locator('#scene canvas').dispatchEvent('wheel', { deltaY: -120, deltaMode: 0 });
+  const distance = await page.evaluate(() => window.__BFEED__!.settings.cameraDistance);
+  expect(distance).toBeLessThan(24.2);
+  for (const [width, height] of [[1280, 720], [390, 720], [390, 520]]) {
+    await page.setViewportSize({ width, height });
+    const card = await page.locator('#focus-card').boundingBox();
+    const canvas = await page.locator('#scene canvas').boundingBox();
+    expect(card && canvas).toBeTruthy();
+    expect(canvas!.y).toBeGreaterThanOrEqual(card!.y + card!.height + 10);
+    expect(canvas!.height).toBeGreaterThan(50);
+    expect(canvas!.y + canvas!.height).toBeLessThanOrEqual(height);
+    expect(await page.evaluate(() => window.__BFEED__!.settings.cameraDistance)).toBe(distance);
+  }
+});
+
+test('銀河全景から惑星系に接近し、全景と従来表示に戻れる', async ({ page }) => {
+  await page.getByRole('button', { name: '銀河全体' }).click();
+  await expect(page.locator('#galaxy-location')).toHaveText('銀河全体');
+  const destination = page.getByRole('combobox', { name: '惑星系へ移動' });
+  await expect(destination.locator('option')).toHaveCount(9);
+  await destination.selectOption({ label: '美術' });
+  await expect(page.locator('#galaxy-location')).toHaveText('美術');
+  await expect(page.locator('#focus-card')).toBeVisible();
+  await page.getByRole('button', { name: '銀河全体' }).click();
+  await page.getByRole('button', { name: '従来の惑星系', exact: true }).click();
+  await expect(page.locator('#object-count')).toContainText('64 / 64');
+});
+
+test('惑星系を作成して星座に追加し、再読込して探索できる', async ({ page }) => {
+  await page.getByRole('button', { name: '銀河全体' }).click();
+  await page.getByRole('button', { name: '惑星系を管理' }).click();
+  const editor = page.getByRole('dialog', { name: '惑星系の管理' });
+  await editor.getByLabel('名前').fill('試験観測所');
+  await editor.getByLabel('X座標').fill('18');
+  await editor.getByLabel('星座').fill('試験星座');
+  await editor.getByLabel('購読先').selectOption('1');
+  await editor.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(editor.getByRole('status')).toHaveText('銀河の配置を保存しました。');
+  await page.reload();
+  await expect(page.locator('#galaxy-location')).toHaveText('銀河全体');
+  await expect(page.locator('#galaxy-destination optgroup[label="試験星座"]')).toHaveText('試験観測所');
+  await page.getByRole('combobox', { name: '惑星系へ移動' }).selectOption({ label: '試験観測所' });
+  await expect(page.locator('#galaxy-location')).toHaveText('試験観測所');
+  await expect(page.locator('#object-count')).toContainText('64 / 64');
+});
+
+test('5・20・50・100惑星系の全景で記事画像を取得せず、描画呼び出しを抑える', async ({ page }) => {
+  for (const count of [5, 20, 50, 100]) {
+    await page.evaluate((size) => {
+      const systems = Array.from({ length: size - 2 }, (_, index) => ({
+        id: `sample-${index}`, name: `合成 ${index}`, color: '#a0b4ff',
+        x: (index % 10 - 5) * 11, y: (Math.floor(index / 10) - 5) * 11,
+        feedIds: [1], orbitCount: 5,
+      }));
+      localStorage.setItem('bfeed-demo-galaxy', JSON.stringify({ revision: 1, systems }));
+      localStorage.setItem('bfeed-galaxy-location', JSON.stringify({
+        systemId: null, map: { x: 0, y: 0, distance: 180 }, zoom: 24.2, angle: 0, search: '', status: 'unread',
+      }));
+    }, count);
+    await page.reload();
+    await expect(page.locator('#galaxy-location')).toHaveText('銀河全体');
+    await expect(page.locator('#galaxy-destination option')).toHaveCount(count + 1);
+    await expect.poll(() => page.evaluate(() => window.__BFEED__!.getDrawCalls())).toBeGreaterThan(0);
+    const results = await page.evaluate(() => ({
+      items: window.__BFEED__!.getItems().length,
+      drawCalls: window.__BFEED__!.getDrawCalls(),
+      textures: window.__BFEED__!.getRendererMemory().textures,
+    }));
+    expect(results.items).toBe(0);
+    expect(results.drawCalls).toBeLessThanOrEqual(2);
+    expect(results.textures).toBe(0);
+    console.log('BFEED_GALAXY', JSON.stringify({ systems: count, ...results }));
+  }
+});
+
+test('ミニマップ、探索履歴、観測地点、漂流停止を使える', async ({ page }) => {
+  await page.locator('#galaxy-toggle').click();
+  await page.locator('#galaxy-minimap').getByRole('button', { name: '美術へ移動' }).click();
+  await expect(page.locator('#galaxy-location')).toHaveText('美術');
+  await page.getByRole('button', { name: '観測地点を保存' }).click();
+  await page.getByRole('button', { name: '探索履歴を戻る' }).click();
+  await expect(page.locator('#galaxy-location')).toHaveText('銀河全体');
+  await page.getByRole('button', { name: '探索履歴を進む' }).click();
+  await expect(page.locator('#galaxy-location')).toHaveText('美術');
+  await page.locator('#galaxy-toggle').click();
+  await page.getByRole('combobox', { name: '保存した観測地点' }).selectOption('0');
+  await expect(page.locator('#galaxy-location')).toHaveText('美術');
+  await page.getByRole('button', { name: '漂流', exact: true }).click();
+  await expect(page.getByRole('button', { name: '漂流を停止' })).toBeVisible();
+  await page.locator('#connection-status').click();
+  await expect(page.getByRole('button', { name: '漂流', exact: true })).toBeVisible();
+  await expect(page.locator('.player')).toHaveCount(0);
 });
 
 test('詳細窓は83msの段階的な開閉アニメーションを使う', async ({ page }) => {
